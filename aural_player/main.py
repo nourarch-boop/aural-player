@@ -451,7 +451,11 @@ class AuralPlayerWindow(QWidget):
         self.bilingual.resolve_for_track(tr)
         self.engine.load_file(tr.path, nominal_duration=tr.duration, auto_play=auto_play)
         if start_sec > 0.05:
-            QTimer.singleShot(40, lambda: self.engine.seek_seconds(start_sec))
+            def seek_loaded_track():
+                if self.playlist.current_track() is tr:
+                    self.engine.seek_seconds(start_sec)
+
+            QTimer.singleShot(40, self, seek_loaded_track)
         self._sync_all_views()
         if self.mini_win is not None and self.mini_win.isVisible():
             self.mini_win.sync_mode_and_meta()
