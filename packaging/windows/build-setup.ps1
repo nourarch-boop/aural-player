@@ -43,6 +43,13 @@ if ($Verify) {
     if ($Player.ExitCode -ne 0 -or @(Get-ChildItem $Renders -Filter 'snapshot_*.png').Count -ne 8) {
         throw 'The installed application did not render all eight views.'
     }
+    $AudioReport = Join-Path $Renders 'audio-check.json'
+    $AudioCheck = Start-Process -FilePath $Link.TargetPath -WorkingDirectory $Link.WorkingDirectory -ArgumentList ('--audio-check "' + $AudioReport + '"') -Wait -PassThru
+    $Report = Get-Content -Raw $AudioReport | ConvertFrom-Json
+    Get-Content $AudioReport | Write-Host
+    if ($AudioCheck.ExitCode -ne 0 -or !$Report.system_audio_connected) {
+        throw 'The installed application did not decode and play the audio fixture with the expected Windows routing.'
+    }
     $Uninstaller = Get-ChildItem $AppDir -Filter 'unins*.exe' | Select-Object -First 1
     if (!$Uninstaller) { throw 'The uninstaller is missing.' }
     $Uninstall = Start-Process -FilePath $Uninstaller.FullName -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait -PassThru

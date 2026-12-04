@@ -18,6 +18,7 @@ from PySide6.QtMultimedia import (
     QAudioOutput,
     QAudioSink,
     QMediaPlayer,
+    QMediaDevices,
     QVideoFrame,
     QVideoSink,
 )
@@ -147,6 +148,7 @@ class PlaybackEngine(QObject):
     metersUpdated = Signal()
     videoFrameChanged = Signal(QImage)
     trackFinished = Signal()
+    outputChanged = Signal()
 
     def __init__(self, demo_visuals: bool = False, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -173,6 +175,11 @@ class PlaybackEngine(QObject):
         self.audio = QAudioOutput(self)
         self.audio.setVolume(self._volume)
         self.audio.setMuted(self._muted)
+        self._output_id = ""
+        self.media_devices = QMediaDevices(self)
+        self.media_devices.audioOutputsChanged.connect(self._refresh_audio_output)
+        if not self.supports_live_eq:
+            self._refresh_audio_output()
 
         self.video_sink = QVideoSink(self)
         self.player.setVideoSink(self.video_sink)
@@ -232,6 +239,29 @@ class PlaybackEngine(QObject):
         if self._display_pos_override is not None and self.demo_visuals:
             return True
         return self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+
+    @property
+    def output_id(self) -> str:
+        return self._output_id
+
+    def available_audio_outputs(self) -> list[tuple[str, str]]:
+        return [(bytes(device.id()).hex(), device.description()) for device in self.media_devices.audioOutputs()]
+
+    def select_audio_output(self, output_id: str) -> None:
+        self._output_id = output_id
+        self._refresh_audio_output()
+
+    def _refresh_audio_output(self) -> None:
+        if self.supports_live_eq:
+            return
+        devices = self.media_devices.audioOutputs()
+        default = self.media_devices.defaultAudioOutput()
+        output = next((device for device in devices if bytes(device.id()).hex() == self._output_id), default)
+        if output.isNull() and devices:
+            output = devices[0]
+        if output != self.audio.device():
+            self.audio.setDevice(output)
+        self.outputChanged.emit()
 
     def audio_energy(self, now: float) -> float:
         """Meter energy from recently decoded PCM, independent of visualizer fallback motion."""

@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import APP_NAME
+from . import APP_NAME, VERSION
 from .engine import PlaybackEngine
 from .media_meta import (
     ASSETS_DIR,
@@ -330,6 +330,7 @@ class AuralPlayerWindow(QWidget):
         for track in self.playlist.tracks:
             self._apply_song_details(track)
         self.transport.waveModeChanged.connect(self._save_session)
+        self.engine.outputChanged.connect(self._save_session)
 
         if cli_files:
             self.insert_dropped_files(cli_files, index=len(self.playlist.tracks), play_first=True)
@@ -811,6 +812,8 @@ class AuralPlayerWindow(QWidget):
                 self.playlist = loaded_pl
             self.engine.set_volume(float(data.get("volume", 0.57)), unmute_on_raise=False)
             self.engine.set_muted(bool(data.get("muted", False)))
+            if not self.engine.supports_live_eq:
+                self.engine.select_audio_output(str(data.get("audio_output", "")))
             if "eq_gains" in data and isinstance(data["eq_gains"], list) and len(data["eq_gains"]) == 24:
                 self.engine.set_eq_preset(
                     str(data.get("preset", "Gaming")),
@@ -838,6 +841,7 @@ class AuralPlayerWindow(QWidget):
                 "active_tab": self.active_tab,
                 "volume": self.engine.volume,
                 "muted": self.engine.muted,
+                "audio_output": self.engine.output_id,
                 "preset": self.engine.preset_name,
                 "preamp_db": self.engine.preamp_db,
                 "eq_gains": self.engine.eq_gains,
@@ -949,9 +953,10 @@ def render_all_snapshots(out_dir: Path) -> list[Path]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Aural Player Version 1.0")
+    parser = argparse.ArgumentParser(description=f"Aural Player {VERSION}")
     parser.add_argument("files", nargs="*", help="Audio, video, folder, or M3U8 paths to load")
     parser.add_argument("--snapshot", metavar="DIR", help="Render verification snapshots of all views/modes and exit")
+    parser.add_argument("--audio-check", metavar="REPORT", help="Play a test tone and save an audio diagnostic report")
     parser.add_argument("--data-dir", metavar="DIR", help="Custom application data directory")
     parser.add_argument("--online-arabic", action="store_true", help="Send missing track titles and artists to Google Input Tools for Arabic transliteration")
     args = parser.parse_args(argv)
@@ -962,8 +967,14 @@ def main(argv: list[str] | None = None) -> int:
 
     app = QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(VERSION)
     app.setDesktopFileName("aural-player")
     app.setOrganizationName("Nour")
+
+    if args.audio_check:
+        from .audio_check import run_audio_check
+
+        return run_audio_check(Path(args.audio_check))
 
     if args.snapshot:
         paths = render_all_snapshots(Path(args.snapshot))

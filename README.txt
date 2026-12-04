@@ -1,4 +1,4 @@
-Aural Player V1.0.1
+Aural Player V1.0.2
 ==================
 A Qt desktop player for local audio and video, with Now Playing, Playlists,
 Sound, mini audio/video and fullscreen video. Drop media files, folders and
@@ -15,7 +15,8 @@ For portable use, extract the entire Windows ZIP and open "Aural Player.exe".
 Python is bundled in both editions.
 Install FFmpeg and add its bin folder to PATH for media tags, cover art and
 video thumbnail extraction. Windows uses direct system audio output.
-The live equalizer is unavailable in this Windows build.
+The live equalizer is unavailable in this Windows build. Use Output in the
+Playback volume card to select your speakers or headphones.
 
 To build on Windows, install the project and PyInstaller into a Python
 environment and run packaging/windows/build.ps1 from PowerShell. With Inno

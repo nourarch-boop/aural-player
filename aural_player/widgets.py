@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPushButton,
     QSizePolicy,
     QVBoxLayout,
@@ -235,6 +236,13 @@ class PlaybackVolumeCard(QFrame):
         top.addWidget(lbl)
         top.addStretch(1)
 
+        if not engine.supports_live_eq:
+            self.output_btn = PillButton("Output", px=12, pad=(10, 4), radius=12)
+            self.output_btn.clicked.connect(self._show_audio_outputs)
+            engine.outputChanged.connect(self._sync_audio_output)
+            top.addWidget(self.output_btn)
+            self._sync_audio_output()
+
         self.mute_btn = PillButton("Mute", px=13, pad=(16, 4), radius=12)
         self.mute_btn.clicked.connect(engine.toggle_mute)
         top.addWidget(self.mute_btn)
@@ -266,6 +274,26 @@ class PlaybackVolumeCard(QFrame):
 
         engine.volumeChanged.connect(self._sync)
         self._sync(engine.volume, engine.muted)
+
+    def _show_audio_outputs(self) -> None:
+        menu = QMenu(self)
+        outputs = self.engine.available_audio_outputs()
+        default = menu.addAction("Windows default")
+        default.setCheckable(True)
+        default.setChecked(not self.engine.output_id)
+        default.triggered.connect(lambda: self.engine.select_audio_output(""))
+        for output_id, name in outputs:
+            action = menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(self.engine.output_id == output_id)
+            action.triggered.connect(lambda _checked=False, key=output_id: self.engine.select_audio_output(key))
+        if not outputs:
+            menu.addAction("No playback device detected").setEnabled(False)
+        menu.exec(self.output_btn.mapToGlobal(self.output_btn.rect().bottomLeft()))
+
+    def _sync_audio_output(self) -> None:
+        name = self.engine.audio.device().description()
+        self.output_btn.setToolTip(name or "No Windows playback device detected")
 
     def _sync(self, vol: float, muted: bool) -> None:
         self.knob.set_state(vol, muted)
