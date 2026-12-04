@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+build/
+dist/
+*.egg-info/
+*.AppImage
+*.spec
+.env
+_snap_data/
+session.json
+song-details.json
+arabic_cache.json

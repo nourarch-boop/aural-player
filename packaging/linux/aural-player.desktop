@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Aural Player
+GenericName=Local music and video player
+Comment=Play local media, organize playlists, and shape audio with a 24-band equalizer
+Exec=aural-player %F
+Icon=aural-player
+Terminal=false
+Categories=AudioVideo;Audio;Video;Player;
+MimeType=audio/mpeg;audio/flac;audio/x-wav;audio/ogg;audio/mp4;audio/x-mpegurl;application/vnd.apple.mpegurl;video/mp4;video/x-matroska;video/webm;
