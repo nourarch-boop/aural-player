@@ -47,10 +47,12 @@ from .theme import (
 )
 from .visuals import draw_amber_wave
 from .widgets import (
+    FramelessResizeHandles,
     LedPinToggle,
     MiniTimelineStrip,
     PlayPauseRingButton,
     PlaylistTimelineCard,
+    TrackWingButton,
     VolumeKnob,
     _has_droppable_urls,
 )
@@ -134,25 +136,63 @@ class _MiniAudioWaveRow(QWidget):
         self.engine = engine
         self.elapsed = 134.0
         self.duration = 336.0
+        self._ui_scale = 1.0
+        self._video_overlay = video_overlay
         self.play_button: PlayPauseRingButton | None = None
         if video_overlay:
             self.setFixedHeight(92)
-            self.play_button = PlayPauseRingButton(diameter=60, parent=self, audio_engine=engine)
-            self.play_button.clicked.connect(engine.toggle_play_pause)
-            layout = QHBoxLayout(self)
-            layout.setContentsMargins(0, 0, 0, 0)
-            layout.setSpacing(2)
-            self.previous_button = _MiniTrackButton(-1)
-            self.next_button = _MiniTrackButton(1)
+            self.previous_button = TrackWingButton(-1, parent=self)
+            self.next_button = TrackWingButton(1, parent=self)
+            self.previous_button.set_ui_scale(0.62)
+            self.next_button.set_ui_scale(0.62)
             self.previous_button.clicked.connect(lambda: self.trackStepRequested.emit(-1))
             self.next_button.clicked.connect(lambda: self.trackStepRequested.emit(1))
-            layout.addStretch(1)
-            for control in (self.previous_button, self.play_button, self.next_button):
-                layout.addWidget(control, 0, Qt.AlignmentFlag.AlignVCenter)
-            layout.addStretch(1)
+
+            self.play_button = PlayPauseRingButton(diameter=60, parent=self, audio_engine=engine)
+            self.play_button.clicked.connect(engine.toggle_play_pause)
+            self.play_button.audioGlowChanged.connect(self._sync_wing_glow)
+            self.play_button.raise_()
+            self._sync_wing_glow()
+            self._layout_overlay_controls()
         else:
             self.setFixedHeight(52)
         engine.metersUpdated.connect(self.update)
+
+    def _sync_wing_glow(self) -> None:
+        if self.play_button is not None:
+            glow = self.play_button._glow
+            self.previous_button.set_audio_glow(glow)
+            self.next_button.set_audio_glow(glow)
+
+    def _layout_overlay_controls(self) -> None:
+        if self.play_button is None:
+            return
+        cx = self.width() // 2
+        cy = self.height() // 2
+        wing_scale = 0.62 * self._ui_scale
+        wing_off = round(42 * wing_scale)
+        self.play_button.move(cx - self.play_button.width() // 2, cy - self.play_button.height() // 2)
+        self.previous_button.move(cx - wing_off - self.previous_button.width(), cy - self.previous_button.height() // 2)
+        self.next_button.move(cx + wing_off, cy - self.next_button.height() // 2)
+        self.play_button.raise_()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._layout_overlay_controls()
+
+    def set_ui_scale(self, scale: float) -> None:
+        s = max(0.5, min(2.4, float(scale)))
+        self._ui_scale = s
+        if self.play_button is not None:
+            self.setFixedHeight(max(48, round(92 * s)))
+            self.play_button.set_diameter(round(60 * s))
+            wing_scale = 0.62 * s
+            self.previous_button.set_ui_scale(wing_scale)
+            self.next_button.set_ui_scale(wing_scale)
+            self._layout_overlay_controls()
+        else:
+            self.setFixedHeight(max(28, round(52 * s)))
+        self.update()
 
     def set_pos(self, el: float, du: float) -> None:
         self.elapsed = max(0.0, el)
@@ -165,23 +205,24 @@ class _MiniAudioWaveRow(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         w, h = float(self.width()), float(self.height())
+        s = self._ui_scale
 
         if self.play_button is not None:
-            wave_rect = QRectF(14.0, 10.0, max(1.0, w - 28.0), h - 20.0)
-            left = QRectF(w / 2 - 124, h - 25, 74, 20)
-            right = QRectF(w / 2 + 50, h - 25, 74, 20)
+            wave_rect = QRectF(14.0 * s, 10.0 * s, max(1.0, w - 28.0 * s), h - 20.0 * s)
+            left = QRectF(w / 2 - 124 * s, h - 25 * s, 74 * s, 20 * s)
+            right = QRectF(w / 2 + 50 * s, h - 25 * s, 74 * s, 20 * s)
             gap = self.play_button.width() + self.previous_button.width() + self.next_button.width()
         else:
-            wave_rect = QRectF(52.0, 2.0, max(40.0, w - 104.0), h - 10.0)
-            left = QRectF(0.0, h - 24.0, 56.0, 22.0)
-            right = QRectF(w - 56.0, h - 24.0, 56.0, 22.0)
+            wave_rect = QRectF(52.0 * s, 2.0 * s, max(40.0, w - 104.0 * s), h - 10.0 * s)
+            left = QRectF(0.0, h - 24.0 * s, 56.0 * s, 22.0 * s)
+            right = QRectF(w - 56.0 * s, h - 24.0 * s, 56.0 * s, 22.0 * s)
             gap = 0.0
 
         draw_amber_wave(
             p, wave_rect, self.engine.frame.levels, self.engine.frame.time,
             split_center_gap=gap,
         )
-        p.setFont(tabular_font(15, QFont.Weight.Medium))
+        p.setFont(tabular_font(max(9, round(15 * s)), QFont.Weight.Medium))
         p.setPen(QColor(AMBER))
         p.drawText(left, Qt.AlignmentFlag.AlignRight if gap else Qt.AlignmentFlag.AlignLeft, format_duration(self.elapsed))
         p.drawText(right, Qt.AlignmentFlag.AlignLeft if gap else Qt.AlignmentFlag.AlignRight, format_duration(self.duration))
@@ -368,30 +409,31 @@ class MiniPlayerWindow(QWidget):
         self.header = QFrame()
         self.header.setFixedHeight(44)
         self.header.setStyleSheet("QFrame{background:transparent;border-bottom:1px solid #3f2438;}")
-        h_lay = QHBoxLayout(self.header)
-        h_lay.setContentsMargins(16, 0, 12, 0)
-        h_lay.setSpacing(8)
+        self._header_lay = QHBoxLayout(self.header)
+        self._header_lay.setContentsMargins(16, 0, 12, 0)
+        self._header_lay.setSpacing(8)
 
-        h_lay.addWidget(_BrandMark(22, 16))
-        brand = QLabel("Aural Player")
-        brand.setFont(ui_font(15, QFont.Weight.Medium))
-        brand.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;border:none;")
-        h_lay.addWidget(brand)
-        h_lay.addStretch(1)
+        self._brand_mark = _BrandMark(22, 16)
+        self._header_lay.addWidget(self._brand_mark)
+        self._brand_lbl = QLabel("Aural Player")
+        self._brand_lbl.setFont(ui_font(15, QFont.Weight.Medium))
+        self._brand_lbl.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;border:none;")
+        self._header_lay.addWidget(self._brand_lbl)
+        self._header_lay.addStretch(1)
 
         self.pin_btn = LedPinToggle(checked=always_on_top, size=24)
         self.pin_btn.toggled.connect(self.set_always_on_top)
-        h_lay.addWidget(self.pin_btn)
+        self._header_lay.addWidget(self.pin_btn)
 
         self.restore_btn = _WinChromeBtn("square", 28)
         self.restore_btn.setToolTip("Restore full window (Esc)")
         self.restore_btn.clicked.connect(self.restoreRequested)
-        h_lay.addWidget(self.restore_btn)
+        self._header_lay.addWidget(self.restore_btn)
 
         self.close_btn = _WinChromeBtn("close", 28)
         self.close_btn.setToolTip("Close")
         self.close_btn.clicked.connect(self.closeRequested)
-        h_lay.addWidget(self.close_btn)
+        self._header_lay.addWidget(self.close_btn)
         root.addWidget(self.header)
 
         # ---- Adaptive Audio / Video Stack ----
@@ -400,14 +442,14 @@ class MiniPlayerWindow(QWidget):
 
         # Page 0: Audio Mini Mode
         self.audio_page = QWidget()
-        a_lay = QVBoxLayout(self.audio_page)
-        a_lay.setContentsMargins(23, 24, 23, 16)
-        a_lay.setSpacing(8)
+        self._a_lay = QVBoxLayout(self.audio_page)
+        self._a_lay.setContentsMargins(23, 24, 23, 16)
+        self._a_lay.setSpacing(8)
 
-        a_top = QHBoxLayout()
-        a_top.setSpacing(18)
+        self._a_top = QHBoxLayout()
+        self._a_top.setSpacing(18)
         self.a_cover = _MiniCoverSquare(playlist_getter, art_cache)
-        a_top.addWidget(self.a_cover)
+        self._a_top.addWidget(self.a_cover)
 
         meta_col = QVBoxLayout()
         meta_col.setSpacing(4)
@@ -421,48 +463,47 @@ class MiniPlayerWindow(QWidget):
         meta_col.addWidget(self.a_title)
         meta_col.addWidget(self.a_artist)
         meta_col.addStretch(1)
-        a_top.addLayout(meta_col, 1)
+        self._a_top.addLayout(meta_col, 1)
 
         self.a_play = PlayPauseRingButton(diameter=84, full_ring_mode=True, audio_engine=engine)
         self.a_play.clicked.connect(engine.toggle_play_pause)
-        a_top.addWidget(self.a_play, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._a_top.addWidget(self.a_play, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        vsep1 = QFrame()
-        vsep1.setFixedSize(1, 58)
-        vsep1.setStyleSheet("background:#472b41;")
-        a_top.addWidget(vsep1, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._vsep1 = QFrame()
+        self._vsep1.setFixedSize(1, 58)
+        self._vsep1.setStyleSheet("background:#472b41;")
+        self._a_top.addWidget(self._vsep1, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.a_knob = VolumeKnob(size=70)
         self.a_knob.changed.connect(lambda v, _d: engine.set_volume(v))
         self.a_knob.muteToggled.connect(engine.toggle_mute)
-        a_top.addWidget(self.a_knob, 0, Qt.AlignmentFlag.AlignVCenter)
-        a_lay.addLayout(a_top)
-        a_lay.addSpacing(19)
+        self._a_top.addWidget(self.a_knob, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._a_lay.addLayout(self._a_top)
+        self._a_lay.addStretch(1)
 
         self.a_wave = _MiniAudioWaveRow(engine)
-        a_lay.addWidget(self.a_wave)
-        a_lay.addSpacing(20)
+        self._a_lay.addWidget(self.a_wave)
+        self._a_lay.addStretch(1)
 
         self.a_strip = MiniTimelineStrip(playlist_getter, art_cache, show_playhead=False)
         self.a_strip.trackSeekRequested.connect(self.trackSeekRequested)
         self.a_strip.filesDroppedAt.connect(self.filesDroppedAt)
-        a_lay.addWidget(self.a_strip)
-        a_lay.addStretch(1)
+        self._a_lay.addWidget(self.a_strip)
         self.stack.addWidget(self.audio_page)
 
         # Page 1: Video Mini Mode
         self.video_page = QWidget()
-        v_lay = QVBoxLayout(self.video_page)
-        v_lay.setContentsMargins(16, 14, 16, 12)
-        v_lay.setSpacing(10)
+        self._v_lay = QVBoxLayout(self.video_page)
+        self._v_lay.setContentsMargins(16, 14, 16, 12)
+        self._v_lay.setSpacing(10)
 
         self.v_surface = _MiniVideoSurface(playlist_getter, engine, art_cache)
         self.v_surface.doubleClicked.connect(self.restoreRequested)
-        v_lay.addWidget(self.v_surface, 1)
+        self._v_lay.addWidget(self.v_surface, 1)
 
-        v_bot = QHBoxLayout()
-        v_bot.setContentsMargins(0, 0, 0, 0)
-        v_bot.setSpacing(12)
+        self._v_bot = QHBoxLayout()
+        self._v_bot.setContentsMargins(0, 0, 0, 0)
+        self._v_bot.setSpacing(12)
 
         self.v_wave = _MiniAudioWaveRow(engine, self.v_surface, video_overlay=True)
         self.v_play = self.v_wave.play_button
@@ -475,13 +516,13 @@ class MiniPlayerWindow(QWidget):
         self.v_knob = VolumeKnob(size=52)
         self.v_knob.changed.connect(lambda v, _d: engine.set_volume(v))
         self.v_knob.muteToggled.connect(engine.toggle_mute)
-        v_bot.addWidget(self.v_knob, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._v_bot.addWidget(self.v_knob, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.v_strip = MiniTimelineStrip(playlist_getter, art_cache, show_playhead=True)
         self.v_strip.trackSeekRequested.connect(self.trackSeekRequested)
         self.v_strip.filesDroppedAt.connect(self.filesDroppedAt)
-        v_bot.addWidget(self.v_strip, 1, Qt.AlignmentFlag.AlignVCenter)
-        v_lay.addLayout(v_bot)
+        self._v_bot.addWidget(self.v_strip, 1, Qt.AlignmentFlag.AlignVCenter)
+        self._v_lay.addLayout(self._v_bot)
         self.stack.addWidget(self.video_page)
 
         self.halo_overlay = _MiniHaloOverlay(self)
@@ -489,6 +530,12 @@ class MiniPlayerWindow(QWidget):
         self.v_play.audioGlowChanged.connect(self.halo_overlay.update)
         self.halo_overlay.setGeometry(self.rect())
         self.halo_overlay.raise_()
+
+        self._is_video: bool | None = None
+        self._ui_scale = 1.0
+        self._applied_scale = 0.0
+        self.setMinimumSize(360 + 2 * self.HALO_SIDE_GUTTER, 210 + self.HALO_BOTTOM_GUTTER)
+        self._resize_handles = FramelessResizeHandles(self, edge=8, corner=14)
 
         engine.stateChanged.connect(self._sync_play)
         engine.volumeChanged.connect(self._sync_vol)
@@ -502,9 +549,16 @@ class MiniPlayerWindow(QWidget):
         pl = self._get_playlist()
         tr = pl.current_track()
         is_vid = force_video if force_video is not None else bool(tr and tr.is_video)
+        mode_changed = self._is_video != is_vid
+        self._is_video = is_vid
         self.stack.setCurrentWidget(self.video_page if is_vid else self.audio_page)
-        width, height = (704, 479) if is_vid else (692, 373)
-        self.setFixedSize(width + 2 * self.HALO_SIDE_GUTTER, height + self.HALO_BOTTOM_GUTTER)
+        if mode_changed:
+            base_w, base_h = (704, 479) if is_vid else (692, 373)
+            s = self._ui_scale
+            self.resize(
+                round(base_w * s) + 2 * self.HALO_SIDE_GUTTER,
+                round(base_h * s) + self.HALO_BOTTOM_GUTTER,
+            )
         self.halo_overlay.button = self.v_play if is_vid else self.a_play
         can_step = len(pl.tracks) > 1
         self.v_wave.previous_button.setEnabled(can_step)
@@ -517,6 +571,7 @@ class MiniPlayerWindow(QWidget):
         self.v_surface.update()
         self.a_strip.update()
         self.v_strip.update()
+        self._apply_ui_scale()
 
     def _sync_play(self, playing: bool) -> None:
         self.a_play.set_playing(playing)
@@ -578,13 +633,74 @@ class MiniPlayerWindow(QWidget):
         except Exception:
             pass
 
+    def _apply_ui_scale(self) -> None:
+        shell_w = max(1, self.width() - 2 * self.HALO_SIDE_GUTTER)
+        shell_h = max(1, self.height() - self.HALO_BOTTOM_GUTTER)
+        base_w, base_h = (704.0, 479.0) if self._is_video else (692.0, 373.0)
+        s = max(0.5, min(2.4, min(shell_w / base_w, shell_h / base_h)))
+        self._ui_scale = s
+        if abs(s - self._applied_scale) < 0.008:
+            return
+        self._applied_scale = s
+
+        self.header.setFixedHeight(max(26, round(44 * s)))
+        self._header_lay.setContentsMargins(max(8, round(16 * s)), 0, max(6, round(12 * s)), 0)
+        self._header_lay.setSpacing(max(4, round(8 * s)))
+        self._brand_mark.setFixedSize(max(12, round(22 * s)), max(9, round(16 * s)))
+        self._brand_lbl.setFont(ui_font(max(10, round(15 * s)), QFont.Weight.Medium))
+        pin_sz = max(16, round(24 * s))
+        self.pin_btn.setFixedSize(pin_sz, pin_sz)
+        btn_sz = max(18, round(28 * s))
+        self.restore_btn.setFixedSize(btn_sz, btn_sz)
+        self.close_btn.setFixedSize(btn_sz, btn_sz)
+
+        # Audio page proportional scaling
+        self._a_lay.setContentsMargins(
+            max(10, round(23 * s)), max(10, round(24 * s)), max(10, round(23 * s)), max(8, round(16 * s))
+        )
+        self._a_lay.setSpacing(max(4, round(8 * s)))
+        self._a_top.setSpacing(max(8, round(18 * s)))
+        cov_sz = max(62, round(124 * s))
+        self.a_cover.setFixedSize(cov_sz, cov_sz)
+        self.a_title.setFont(ui_font(max(13, round(27 * s)), QFont.Weight.Bold))
+        self.a_artist.setFont(ui_font(max(10, round(18 * s)), QFont.Weight.Normal))
+        self.a_play.set_diameter(round(84 * s))
+        self._vsep1.setFixedSize(1, max(28, round(58 * s)))
+        a_knob_sz = max(38, round(70 * s))
+        self.a_knob.setFixedSize(a_knob_sz, a_knob_sz)
+        self.a_wave.set_ui_scale(s)
+        self.a_strip.set_ui_scale(s)
+
+        # Video page proportional scaling
+        self._v_lay.setContentsMargins(
+            max(8, round(16 * s)), max(6, round(14 * s)), max(8, round(16 * s)), max(6, round(12 * s))
+        )
+        self._v_lay.setSpacing(max(4, round(10 * s)))
+        self.v_surface.setMinimumHeight(max(110, round(290 * s)))
+        self._v_bot.setSpacing(max(6, round(12 * s)))
+        self.v_wave.set_ui_scale(s)
+        v_knob_sz = max(30, round(52 * s))
+        self.v_knob.setFixedSize(v_knob_sz, v_knob_sz)
+        self.v_strip.set_ui_scale(s)
+
+    def _update_resize_handles(self) -> None:
+        if hasattr(self, "_resize_handles"):
+            self._resize_handles.update(self.shell.geometry())
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        self._apply_ui_scale()
         self.halo_overlay.setGeometry(self.rect())
+        self.halo_overlay.raise_()
+        self._update_resize_handles()
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        QTimer.singleShot(0, self._update_resize_handles)
 
     # Window dragging & Escape restore & file drops
     def mousePressEvent(self, e) -> None:
-        if e.button() == Qt.MouseButton.LeftButton and e.position().y() <= 48:
+        if e.button() == Qt.MouseButton.LeftButton and e.position().y() <= self.header.height() + 4:
             wh = self.windowHandle()
             if wh is not None and wh.startSystemMove():
                 return
@@ -603,7 +719,7 @@ class MiniPlayerWindow(QWidget):
         super().mouseReleaseEvent(e)
 
     def mouseDoubleClickEvent(self, e) -> None:
-        if e.button() == Qt.MouseButton.LeftButton and e.position().y() <= 46:
+        if e.button() == Qt.MouseButton.LeftButton and e.position().y() <= self.header.height() + 2:
             self.restoreRequested.emit()
             return
         super().mouseDoubleClickEvent(e)

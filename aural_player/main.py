@@ -68,7 +68,7 @@ from .theme import (
     ui_font,
 )
 from .views import NowPlayingView, PlaylistsView, SoundView
-from .widgets import TransportBar, _has_droppable_urls
+from .widgets import FramelessResizeHandles, TransportBar, _has_droppable_urls
 
 
 class _HeaderNavBtn(QPushButton):
@@ -154,7 +154,8 @@ class AuralPlayerWindow(QWidget):
         init_w = min(1672, screen.width() - 32) if screen else 1672
         init_h = min(941, screen.height() - 32) if screen else 941
         self.resize(init_w, init_h)
-        self.setMinimumSize(1080, 760)
+        self.setMinimumSize(640, 420)
+        self._ui_scale = 0.0
 
         # Core Models & Services
         self.art_cache = ArtworkCache(self.cache_dir / "thumbs")
@@ -205,16 +206,17 @@ class AuralPlayerWindow(QWidget):
         self.header.setStyleSheet(
             f"QFrame{{background:{HEADER_BG};border:none;border-top-left-radius:18px;border-top-right-radius:18px;}}"
         )
-        h_row = QHBoxLayout(self.header)
-        h_row.setContentsMargins(20, 0, 16, 0)
-        h_row.setSpacing(10)
+        self._header_lay = QHBoxLayout(self.header)
+        self._header_lay.setContentsMargins(20, 0, 16, 0)
+        self._header_lay.setSpacing(10)
 
-        h_row.addWidget(_BrandMark(28, 20))
-        brand_lbl = QLabel(APP_NAME)
-        brand_lbl.setFont(ui_font(19, QFont.Weight.DemiBold))
-        brand_lbl.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;")
-        h_row.addWidget(brand_lbl)
-        h_row.addStretch(1)
+        self._brand_mark = _BrandMark(28, 20)
+        self._header_lay.addWidget(self._brand_mark)
+        self._brand_lbl = QLabel(APP_NAME)
+        self._brand_lbl.setFont(ui_font(19, QFont.Weight.DemiBold))
+        self._brand_lbl.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;")
+        self._header_lay.addWidget(self._brand_lbl)
+        self._header_lay.addStretch(1)
 
         self.nav_btns: dict[str, _HeaderNavBtn] = {}
         nav_items = [("now", "Now Playing"), ("playlists", "Playlists"), ("sound", "Sound")]
@@ -222,16 +224,16 @@ class AuralPlayerWindow(QWidget):
             btn = _HeaderNavBtn(title_txt, active=(key == "now"))
             btn.clicked.connect(lambda _=False, k=key: self.switch_tab(k))
             self.nav_btns[key] = btn
-            h_row.addWidget(btn)
+            self._header_lay.addWidget(btn)
             if idx < len(nav_items) - 1:
                 div = QFrame()
                 div.setFixedSize(1, 16)
                 div.setStyleSheet("background:#55354c;")
-                h_row.addWidget(div)
+                self._header_lay.addWidget(div)
 
-        h_row.addStretch(1)
+        self._header_lay.addStretch(1)
         # Balance right side width so center tabs sit optically centered
-        h_row.addSpacing(46)
+        self._header_lay.addSpacing(46)
 
         self.mini_btn = QPushButton("Mini")
         self.mini_btn.setFont(ui_font(14, QFont.Weight.Medium))
@@ -242,29 +244,29 @@ class AuralPlayerWindow(QWidget):
             "QPushButton:hover{color:white;background:#472940;border-radius:7px;}"
         )
         self.mini_btn.clicked.connect(self.enter_mini_mode)
-        h_row.addWidget(self.mini_btn)
+        self._header_lay.addWidget(self.mini_btn)
 
-        btn_min = _WinChromeBtn("minimize", 30)
-        btn_min.setToolTip("Minimize")
-        btn_min.clicked.connect(self.showMinimized)
-        h_row.addWidget(btn_min)
+        self._btn_min = _WinChromeBtn("minimize", 30)
+        self._btn_min.setToolTip("Minimize")
+        self._btn_min.clicked.connect(self.showMinimized)
+        self._header_lay.addWidget(self._btn_min)
 
-        btn_max = _RightClickSquareBtn(self._toggle_maximize, self.enter_mini_mode)
-        h_row.addWidget(btn_max)
+        self._btn_max = _RightClickSquareBtn(self._toggle_maximize, self.enter_mini_mode)
+        self._header_lay.addWidget(self._btn_max)
 
-        btn_close = _WinChromeBtn("close", 30)
-        btn_close.setToolTip("Close")
-        btn_close.clicked.connect(self.close)
-        h_row.addWidget(btn_close)
+        self._btn_close = _WinChromeBtn("close", 30)
+        self._btn_close.setToolTip("Close")
+        self._btn_close.clicked.connect(self.close)
+        self._header_lay.addWidget(self._btn_close)
 
         self.header.installEventFilter(self)
         n_lay.addWidget(self.header)
 
         # ---- Main Content Area (Views Stack + Persistent Bottom Transport Bar) ----
         content_wrap = QWidget()
-        c_lay = QVBoxLayout(content_wrap)
-        c_lay.setContentsMargins(15, 2, 15, 15)
-        c_lay.setSpacing(15)
+        self._content_lay = QVBoxLayout(content_wrap)
+        self._content_lay.setContentsMargins(15, 2, 15, 15)
+        self._content_lay.setSpacing(15)
 
         self.views_stack = QStackedWidget()
         playlist_getter = lambda: self.playlist
@@ -280,10 +282,11 @@ class AuralPlayerWindow(QWidget):
         }
         for vw in self.views.values():
             self.views_stack.addWidget(vw)
-        c_lay.addWidget(self.views_stack, 1)
+        self._content_lay.addWidget(self.views_stack, 1)
 
         self.transport = TransportBar(self.engine)
-        c_lay.addWidget(self.transport)
+        self.transport.trackStepRequested.connect(self._skip_track)
+        self._content_lay.addWidget(self.transport)
         n_lay.addWidget(content_wrap, 1)
 
         self.shell_stack.addWidget(self.normal_root)
@@ -329,6 +332,8 @@ class AuralPlayerWindow(QWidget):
         self._load_session()
         for track in self.playlist.tracks:
             self._apply_song_details(track)
+        if not demo_visuals:
+            self.prober.refresh_dark_video_covers(self.playlist.tracks)
         self.transport.waveModeChanged.connect(self._save_session)
         self.engine.outputChanged.connect(self._save_session)
 
@@ -344,6 +349,8 @@ class AuralPlayerWindow(QWidget):
                     self.engine.seek_seconds(0.0)
 
         self.switch_tab(self.active_tab)
+        self._resize_handles = FramelessResizeHandles(self, edge=8, corner=14)
+        self._apply_ui_scale()
         self._sync_all_views()
 
     # ---- Navigation & Mode Switching -----------------------------------------
@@ -454,6 +461,7 @@ class AuralPlayerWindow(QWidget):
         self._sync_all_views()
         if self.mini_win is not None and self.mini_win.isVisible():
             self.mini_win.sync_mode_and_meta()
+        self._save_session()
 
     def seek_track_and_position(self, index: int, target_sec: float) -> None:
         if index != self.playlist.current_index:
@@ -606,6 +614,7 @@ class AuralPlayerWindow(QWidget):
         self._sync_all_views()
         if self.mini_win is not None and self.mini_win.isVisible():
             self.mini_win.sync_mode_and_meta()
+        self._save_session()
 
     def _on_arabic_resolved(self, path: str, ar_title: str, ar_artist: str) -> None:
         changed = False
@@ -713,6 +722,7 @@ class AuralPlayerWindow(QWidget):
     def _sync_all_views(self, el: float | None = None, du: float | None = None) -> None:
         elapsed = self.engine.position_seconds() if el is None else el
         duration = self.engine.duration_seconds() if du is None else du
+        self.transport.set_track_step_enabled(len(self.playlist.tracks) > 1)
         self.now_view.sync_all(elapsed, duration)
         self.playlists_view.sync_all(elapsed, duration)
         self.sound_view.sync_all(elapsed, duration)
@@ -785,6 +795,36 @@ class AuralPlayerWindow(QWidget):
         elif chosen is act_fs:
             self.enter_fullscreen()
 
+    def _apply_ui_scale(self) -> None:
+        if self._in_fullscreen:
+            return
+        scale = max(0.45, min(2.4, min(self.width() / 1672.0, self.height() / 941.0)))
+        if abs(scale - self._ui_scale) < 0.008:
+            return
+        self._ui_scale = scale
+        self.header.setFixedHeight(max(34, round(56 * scale)))
+        self._header_lay.setContentsMargins(max(10, round(20 * scale)), 0, max(8, round(16 * scale)), 0)
+        self._header_lay.setSpacing(max(4, round(10 * scale)))
+        self._brand_mark.setFixedSize(max(16, round(28 * scale)), max(12, round(20 * scale)))
+        self._brand_lbl.setFont(ui_font(max(12, round(19 * scale)), QFont.Weight.DemiBold))
+        nav_font = ui_font(max(10, round(14 * scale)), QFont.Weight.Medium)
+        nav_h = max(24, round(34 * scale))
+        for btn in self.nav_btns.values():
+            btn.setFont(nav_font)
+            btn.setFixedHeight(nav_h)
+        self.mini_btn.setFont(ui_font(max(10, round(14 * scale)), QFont.Weight.Medium))
+        chrome_sz = max(20, round(30 * scale))
+        for cb in (self._btn_min, self._btn_max, self._btn_close):
+            cb.setFixedSize(chrome_sz, chrome_sz)
+        m_h = max(6, round(15 * scale))
+        m_b = max(6, round(15 * scale))
+        self._content_lay.setContentsMargins(m_h, max(1, round(2 * scale)), m_h, m_b)
+        self._content_lay.setSpacing(max(6, round(15 * scale)))
+        self.now_view.set_ui_scale(scale)
+        self.playlists_view.set_ui_scale(scale)
+        self.sound_view.set_ui_scale(scale)
+        self.transport.set_ui_scale(scale)
+
     def _update_window_mask(self) -> None:
         if self._in_fullscreen or self.isFullScreen() or self.isMaximized():
             self.clearMask()
@@ -793,13 +833,20 @@ class AuralPlayerWindow(QWidget):
         path.addRoundedRect(QRectF(self.rect()), 19, 19)
         self.setMask(QRegion(path.toFillPolygon().toPolygon()))
 
+    def _update_resize_handles(self) -> None:
+        if hasattr(self, "_resize_handles"):
+            self._resize_handles.update(self.rect())
+
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
+        self._apply_ui_scale()
         self._update_window_mask()
+        self._update_resize_handles()
 
     def showEvent(self, e) -> None:
         super().showEvent(e)
         QTimer.singleShot(0, self._update_window_mask)
+        QTimer.singleShot(0, self._update_resize_handles)
 
     # ---- Session Persistence -------------------------------------------------
     def _load_session(self) -> None:

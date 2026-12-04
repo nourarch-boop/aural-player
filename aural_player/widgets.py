@@ -12,7 +12,7 @@ import math
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -23,6 +23,7 @@ from PySide6.QtGui import (
     QPen,
     QPolygonF,
     QRadialGradient,
+    QTransform,
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
@@ -217,6 +218,8 @@ class PlaybackVolumeCard(QFrame):
     def __init__(self, engine: PlaybackEngine, compact_height: bool = False, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.engine = engine
+        self._compact_height = compact_height
+        self._ui_scale = 1.0
         self.setObjectName("volCard")
         self.setFixedWidth(372)
         self.setFixedHeight(222 if compact_height else 234)
@@ -224,18 +227,19 @@ class PlaybackVolumeCard(QFrame):
             f"QFrame#volCard{{background:{CARD_BG_ALT};border:1px solid {CARD_BORDER};border-radius:16px;}}"
         )
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 14, 20, 14)
-        lay.setSpacing(2 if compact_height else 6)
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(20, 14, 20, 14)
+        self._lay.setSpacing(2 if compact_height else 6)
 
         top = QHBoxLayout()
         top.setContentsMargins(0, 0, 0, 0)
-        lbl = QLabel("Playback volume")
-        lbl.setFont(ui_font(15, QFont.Weight.Medium))
-        lbl.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;")
-        top.addWidget(lbl)
+        self.title_lbl = QLabel("Playback volume")
+        self.title_lbl.setFont(ui_font(15, QFont.Weight.Medium))
+        self.title_lbl.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;")
+        top.addWidget(self.title_lbl)
         top.addStretch(1)
 
+        self.output_btn: PillButton | None = None
         if not engine.supports_live_eq:
             self.output_btn = PillButton("Output", px=12, pad=(10, 4), radius=12)
             self.output_btn.clicked.connect(self._show_audio_outputs)
@@ -246,18 +250,18 @@ class PlaybackVolumeCard(QFrame):
         self.mute_btn = PillButton("Mute", px=13, pad=(16, 4), radius=12)
         self.mute_btn.clicked.connect(engine.toggle_mute)
         top.addWidget(self.mute_btn)
-        lay.addLayout(top)
+        self._lay.addLayout(top)
 
-        body = QHBoxLayout()
-        body.setContentsMargins(4, 0, 4, 0)
-        body.setSpacing(14)
+        self._body = QHBoxLayout()
+        self._body.setContentsMargins(4, 0, 4, 0)
+        self._body.setSpacing(14)
 
-        knob_sz = 148 if compact_height else 156
-        self.knob = VolumeKnob(size=knob_sz)
+        self._base_knob_sz = 148 if compact_height else 156
+        self.knob = VolumeKnob(size=self._base_knob_sz)
         self.knob.changed.connect(lambda v, _d: engine.set_volume(v))
         self.knob.muteToggled.connect(engine.toggle_mute)
-        body.addWidget(self.knob, 0, Qt.AlignmentFlag.AlignVCenter)
-        body.addStretch(1)
+        self._body.addWidget(self.knob, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._body.addStretch(1)
 
         pct_row = QHBoxLayout()
         pct_row.setSpacing(2)
@@ -269,11 +273,34 @@ class PlaybackVolumeCard(QFrame):
         self.unit_lbl.setStyleSheet(f"color:{TEXT_SECONDARY};background:transparent;padding-top:10px;")
         pct_row.addWidget(self.num_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         pct_row.addWidget(self.unit_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
-        body.addLayout(pct_row)
-        lay.addLayout(body, 1)
+        self._body.addLayout(pct_row)
+        self._lay.addLayout(self._body, 1)
 
         engine.volumeChanged.connect(self._sync)
         self._sync(engine.volume, engine.muted)
+
+    def set_ui_scale(self, scale: float) -> None:
+        s = max(0.45, min(2.4, float(scale)))
+        self._ui_scale = s
+        base_h = 222 if self._compact_height else 234
+        self.setFixedWidth(max(190, round(372 * s)))
+        self.setFixedHeight(max(115, round(base_h * s)))
+        m_h = max(8, round(20 * s))
+        m_v = max(6, round(14 * s))
+        self._lay.setContentsMargins(m_h, m_v, m_h, m_v)
+        self._lay.setSpacing(max(1, round((2 if self._compact_height else 6) * s)))
+        self._body.setSpacing(max(6, round(14 * s)))
+        self.title_lbl.setFont(ui_font(max(9, round(15 * s)), QFont.Weight.Medium))
+        knob_sz = max(64, round(self._base_knob_sz * s))
+        self.knob.setFixedSize(knob_sz, knob_sz)
+        self.num_lbl.setFont(tabular_font(max(22, round(52 * s)), QFont.Weight.Light))
+        self.unit_lbl.setFont(ui_font(max(13, round(30 * s)), QFont.Weight.Light))
+        self.unit_lbl.setStyleSheet(
+            f"color:{TEXT_SECONDARY};background:transparent;padding-top:{max(3, round(10 * s))}px;"
+        )
+        self.mute_btn.setFont(ui_font(max(9, round(13 * s)), QFont.Weight.Medium))
+        if self.output_btn is not None:
+            self.output_btn.setFont(ui_font(max(8, round(12 * s)), QFont.Weight.Medium))
 
     def _show_audio_outputs(self) -> None:
         menu = QMenu(self)
@@ -379,6 +406,18 @@ class PlayPauseRingButton(QAbstractButton):
             color = QColor(255, 147, 73, round(opacity * self._glow))
             painter.strokePath(halo, QPen(color, width))
 
+    def set_diameter(self, diameter: int) -> None:
+        diam = max(32, int(diameter))
+        self._diam = diam
+        if self._audio_engine is not None:
+            pad = max(12, round(28 * diam / 84.0))
+            self.setFixedSize(diam + pad, diam + pad)
+        else:
+            pad_w = max(10, round(24 * diam / 100.0))
+            pad_h = max(8, round(18 * diam / 100.0))
+            self.setFixedSize(diam + pad_w, diam + pad_h)
+        self.update()
+
     def set_playing(self, playing: bool) -> None:
         if self._playing != bool(playing):
             self._playing = bool(playing)
@@ -466,6 +505,150 @@ class PlayPauseRingButton(QAbstractButton):
                 ]
             )
             p.drawPolygon(poly)
+
+
+class TrackWingButton(QAbstractButton):
+    """Curved wing Previous / Next track button hugging the central Play/Pause ring."""
+
+    BASE_W = 64.0
+    BASE_H = 82.0
+
+    def __init__(self, direction: int, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.direction = -1 if direction < 0 else 1
+        self._glow = 0.0
+        self._ui_scale = 1.0
+        self.setFixedSize(int(self.BASE_W), int(self.BASE_H))
+        name = "Previous track" if self.direction < 0 else "Next track"
+        self.setToolTip(name)
+        self.setAccessibleName(name)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def set_ui_scale(self, scale: float) -> None:
+        s = max(0.25, min(2.4, float(scale)))
+        self._ui_scale = s
+        self.setFixedSize(max(16, round(self.BASE_W * s)), max(20, round(self.BASE_H * s)))
+        self.update()
+
+    def set_audio_glow(self, energy: float) -> None:
+        if abs(energy - self._glow) > 0.002:
+            self._glow = energy
+            self.update()
+
+    def _base_wing_path(self) -> QPainterPath:
+        ox, oy = -42.0, self.BASE_H / 2.0
+        r_in = 58.0
+        arc_rect = QRectF(ox - r_in, oy - r_in, r_in * 2.0, r_in * 2.0)
+        theta = math.radians(33.0)
+        x_h = ox + r_in * math.cos(theta)
+        y_t = oy - r_in * math.sin(theta)
+
+        path = QPainterPath()
+        path.arcMoveTo(arc_rect, 33.0)
+        path.arcTo(arc_rect, 33.0, -66.0)
+        path.quadTo(QPointF(26.5, oy + 11.0), QPointF(52.5, oy + 1.8))
+        path.quadTo(QPointF(55.6, oy), QPointF(52.5, oy - 1.8))
+        path.quadTo(QPointF(26.5, oy - 11.0), QPointF(x_h, y_t))
+        path.closeSubpath()
+        return path
+
+    def _wing_path(self) -> QPainterPath:
+        path = self._base_wing_path()
+        tr = QTransform()
+        sx = self.width() / self.BASE_W
+        sy = self.height() / self.BASE_H
+        if self.direction < 0:
+            tr.translate(float(self.width()), 0.0)
+            tr.scale(-sx, sy)
+        else:
+            tr.scale(sx, sy)
+        return tr.map(path)
+
+    def hitButton(self, pos: QPoint) -> bool:
+        return self._wing_path().contains(QPointF(pos))
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        self.update()
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        self.update()
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if not self.isEnabled():
+            p.setOpacity(0.36)
+
+        sx = self.width() / self.BASE_W
+        sy = self.height() / self.BASE_H
+        if self.direction < 0:
+            p.translate(float(self.width()), 0.0)
+            p.scale(-sx, sy)
+        else:
+            p.scale(sx, sy)
+
+        path = self._base_wing_path()
+        hovered = self.underMouse() and self.isEnabled()
+        pressed = self.isDown() and self.isEnabled()
+        cy = self.BASE_H / 2.0
+
+        # Soft warm ambient bloom around the wing
+        bloom_alpha = round((92 if hovered else 46) + 72 * self._glow)
+        if pressed:
+            bloom_alpha = min(220, bloom_alpha + 40)
+        bloom = QRadialGradient(QPointF(28.0, cy), 34.0)
+        bloom.setColorAt(0.0, QColor(255, 140, 52, bloom_alpha))
+        bloom.setColorAt(0.65, QColor(244, 70, 118, round(bloom_alpha * 0.42)))
+        bloom.setColorAt(1.0, QColor(244, 70, 118, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(bloom))
+        p.drawEllipse(QPointF(28.0, cy), 34.0, 34.0)
+
+        # Dark concave plum-to-obsidian face matching PlayPauseRingButton
+        face = QLinearGradient(QPointF(10.0, cy - 26.0), QPointF(54.0, cy + 26.0))
+        if pressed:
+            face.setColorAt(0.0, QColor("#49253f"))
+            face.setColorAt(0.7, QColor("#2a1527"))
+            face.setColorAt(1.0, QColor("#1b0d1b"))
+        elif hovered:
+            face.setColorAt(0.0, QColor("#3e2038"))
+            face.setColorAt(0.7, QColor("#241222"))
+            face.setColorAt(1.0, QColor("#180c18"))
+        else:
+            face.setColorAt(0.0, QColor("#2f192c"))
+            face.setColorAt(0.72, QColor("#1f101e"))
+            face.setColorAt(1.0, QColor("#160b16"))
+        p.setBrush(QBrush(face))
+
+        # Outer subtle amber-rose glow stroke
+        if hovered or pressed or self._glow > 0.05:
+            glow_pen = QPen(
+                QColor(255, 148, 60, round((110 if hovered or pressed else 48) + 65 * self._glow)),
+                4.0,
+                Qt.PenStyle.SolidLine,
+                Qt.PenCapStyle.RoundCap,
+                Qt.PenJoinStyle.RoundJoin,
+            )
+            p.setPen(glow_pen)
+            p.drawPath(path)
+
+        # Crisp luminous rim
+        rim = QLinearGradient(QPointF(8.0, cy - 30.0), QPointF(54.0, cy + 30.0))
+        rim_alpha = min(255, round((235 if hovered or pressed else 155) + 75 * self._glow))
+        rim.setColorAt(0.0, QColor(255, 206, 120, rim_alpha))
+        rim.setColorAt(0.55, QColor(255, 152, 64, rim_alpha))
+        rim.setColorAt(1.0, QColor(250, 95, 128, rim_alpha))
+        rim_pen = QPen(
+            QBrush(rim),
+            1.65 if hovered or pressed else 1.35,
+            Qt.PenStyle.SolidLine,
+            Qt.PenCapStyle.RoundCap,
+            Qt.PenJoinStyle.RoundJoin,
+        )
+        p.setPen(rim_pen)
+        p.drawPath(path)
 
 
 # ---------------------------------------------------------------------------
@@ -596,6 +779,7 @@ class _HaloOverflow(QWidget):
 
 class TransportBar(QFrame):
     waveModeChanged = Signal(str)
+    trackStepRequested = Signal(int)
 
     def __init__(self, engine: PlaybackEngine, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -610,10 +794,20 @@ class TransportBar(QFrame):
         self._glow_time = time.monotonic()
         self._curtain_phase = 0.0
         self._halo_overflow: _HaloOverflow | None = None
+        self._ui_scale = 1.0
+
+        self.prev_btn = TrackWingButton(-1, parent=self)
+        self.prev_btn.set_audio_glow(self._audio_glow)
+        self.prev_btn.clicked.connect(lambda: self.trackStepRequested.emit(-1))
+
+        self.next_btn = TrackWingButton(1, parent=self)
+        self.next_btn.set_audio_glow(self._audio_glow)
+        self.next_btn.clicked.connect(lambda: self.trackStepRequested.emit(1))
 
         self.play_btn = PlayPauseRingButton(diameter=100, full_ring_mode=False, parent=self)
         self.play_btn.set_audio_glow(self._audio_glow)
         self.play_btn.clicked.connect(engine.toggle_play_pause)
+        self.play_btn.raise_()
 
         self.mode_btn = QPushButton("Amber Wave   ⌃", self)
         self.mode_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -655,6 +849,8 @@ class TransportBar(QFrame):
         if fading:
             self._audio_glow = glow
             self.play_btn.set_audio_glow(glow)
+            self.prev_btn.set_audio_glow(glow)
+            self.next_btn.set_audio_glow(glow)
         if fading or moving:
             self.update()
             if self._halo_overflow is not None:
@@ -717,18 +913,53 @@ class TransportBar(QFrame):
             extent = min(118, max(0, self.y()))
             self._halo_overflow.setGeometry(self.x(), self.y() - extent, self.width(), extent)
 
+    def set_track_step_enabled(self, enabled: bool) -> None:
+        self.prev_btn.setEnabled(bool(enabled))
+        self.next_btn.setEnabled(bool(enabled))
+
+    def set_ui_scale(self, scale: float) -> None:
+        s = max(0.45, min(2.4, float(scale)))
+        self._ui_scale = s
+        self.setFixedHeight(max(68, round(132 * s)))
+        self.play_btn.set_diameter(round(100 * s))
+        self.prev_btn.set_ui_scale(s)
+        self.next_btn.set_ui_scale(s)
+        btn_h = max(22, round(36 * s))
+        btn_r = btn_h // 2
+        pad_h = max(8, round(18 * s))
+        self.mode_btn.setFont(ui_font(max(9, round(13 * s)), QFont.Weight.Medium))
+        self.mode_btn.setFixedHeight(btn_h)
+        self.mode_btn.setStyleSheet(
+            f"QPushButton{{background:#311a2e;color:{TEXT_PRIMARY};border:1px solid #6b3f5e;"
+            f"border-radius:{btn_r}px;padding:0 {pad_h}px;}}"
+            "QPushButton:hover{background:#43233f;border-color:#ef89b5;}"
+        )
+        self._layout_controls()
+        self.update()
+
+    def _layout_controls(self) -> None:
+        cx = self.width() // 2
+        cy = self.height() // 2
+        wing_off = round(42 * self._ui_scale)
+        self.play_btn.move(cx - self.play_btn.width() // 2, cy - self.play_btn.height() // 2)
+        self.prev_btn.move(cx - wing_off - self.prev_btn.width(), cy - self.prev_btn.height() // 2)
+        self.next_btn.move(cx + wing_off, cy - self.next_btn.height() // 2)
+        self.play_btn.raise_()
+        self._position_mode_button()
+
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
         self._position_halo_overflow()
-        cx = self.width() // 2
-        cy = self.height() // 2
-        self.play_btn.move(cx - self.play_btn.width() // 2, cy - self.play_btn.height() // 2)
-        self._position_mode_button()
+        self._layout_controls()
 
     def _position_mode_button(self) -> None:
-        self.mode_btn.setMinimumWidth(148)
+        s = self._ui_scale
+        self.mode_btn.setMinimumWidth(max(84, round(148 * s)))
         self.mode_btn.adjustSize()
-        self.mode_btn.move(self.width() - self.mode_btn.width() - 22, self.height() - self.mode_btn.height() - 14)
+        self.mode_btn.move(
+            self.width() - self.mode_btn.width() - max(10, round(22 * s)),
+            self.height() - self.mode_btn.height() - max(6, round(14 * s)),
+        )
         if self.popup is not None and self.popup.isVisible():
             self.popup.reposition()
 
@@ -838,43 +1069,45 @@ class TransportBar(QFrame):
         du_str = format_duration(self._duration)
 
         # Draw Now Playing visualizer across the bar (leaving room for Play/Pause and right selector)
-        wave_left = 36.0
-        wave_right = self.mode_btn.x() - 14.0
+        s = self._ui_scale
+        wave_left = 36.0 * s
+        wave_right = self.mode_btn.x() - 14.0 * s
         # Symmetric span centered on cx
         half_span = min(cx - wave_left, wave_right - cx)
         if self._wave_style == "amber_wave":
-            wave_rect = QRectF(cx - half_span, 10.0, half_span * 2.0, self.height() - 20.0)
+            wave_rect = QRectF(cx - half_span, 10.0 * s, half_span * 2.0, self.height() - 20.0 * s)
             draw_amber_wave(
-                p, wave_rect, self.engine.frame.levels, self.engine.frame.time, split_center_gap=108.0,
+                p, wave_rect, self.engine.frame.levels, self.engine.frame.time, split_center_gap=108.0 * s,
             )
         else:
             # Render Stars, Bars, or Ring on both wings cleanly
             p.save()
-            left_w = half_span - 58.0
-            if left_w > 40:
-                p.translate(cx - half_span, 12.0)
+            wing_gap = 58.0 * s
+            left_w = half_span - wing_gap
+            if left_w > 40 * s:
+                p.translate(cx - half_span, 12.0 * s)
                 draw_nour_visualizer(
-                    p, self._wave_style, left_w, self.height() - 32.0,
+                    p, self._wave_style, left_w, self.height() - 32.0 * s,
                     self.engine.frame, list(self.engine.history), theme_key="gold",
                 )
                 p.resetTransform()
-                p.translate(cx + 58.0, 12.0)
+                p.translate(cx + wing_gap, 12.0 * s)
                 draw_nour_visualizer(
-                    p, self._wave_style, left_w, self.height() - 32.0,
+                    p, self._wave_style, left_w, self.height() - 32.0 * s,
                     self.engine.frame, list(self.engine.history), theme_key="gold",
                 )
             p.restore()
 
         # Split Warm Amber Digital Timestamps flanking Play/Pause at bottom ('2:14' and '5:36')
-        p.setFont(tabular_font(15, QFont.Weight.Medium))
+        p.setFont(tabular_font(max(9, round(15 * s)), QFont.Weight.Medium))
         p.setPen(QColor(AMBER))
         p.drawText(
-            QRectF(cx - 175.0, self.height() - 28.0, 95.0, 22.0),
+            QRectF(cx - 175.0 * s, self.height() - 28.0 * s, 95.0 * s, 22.0 * s),
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
             el_str,
         )
         p.drawText(
-            QRectF(cx + 80.0, self.height() - 28.0, 95.0, 22.0),
+            QRectF(cx + 80.0 * s, self.height() - 28.0 * s, 95.0 * s, 22.0 * s),
             Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
             du_str,
         )
@@ -1160,26 +1393,30 @@ class PlaylistTimelineCard(QFrame):
     ) -> None:
         super().__init__(parent)
         self._get_playlist = playlist_getter
+        self._compact = compact
+        self._resizable = resizable
+        self._ui_scale = 1.0
         self.setObjectName("timelineCard")
         self.setMinimumHeight(184 if compact else 224)
         self.setStyleSheet(
             f"QFrame#timelineCard{{background:{CARD_BG};border:1px solid {CARD_BORDER};border-radius:16px;}}"
         )
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(20, 14 if compact else 18, 20, 14 if compact else 18)
-        lay.setSpacing(10 if compact else 14)
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(20, 14 if compact else 18, 20, 14 if compact else 18)
+        self._lay.setSpacing(10 if compact else 14)
 
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
 
         title_col = QVBoxLayout()
         title_col.setSpacing(5)
-        lbl = QLabel("Playlist Timeline")
-        lbl.setFont(ui_font(23 if compact else 26, QFont.Weight.DemiBold))
-        lbl.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;")
-        title_col.addWidget(lbl)
-        title_col.addWidget(AccentUnderline(width=68, height=4))
+        self.title_lbl = QLabel("Playlist Timeline")
+        self.title_lbl.setFont(ui_font(23 if compact else 26, QFont.Weight.DemiBold))
+        self.title_lbl.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;")
+        title_col.addWidget(self.title_lbl)
+        self.underline = AccentUnderline(width=68, height=4)
+        title_col.addWidget(self.underline)
         head.addLayout(title_col)
         head.addStretch(1)
 
@@ -1187,7 +1424,7 @@ class PlaylistTimelineCard(QFrame):
         self.total_time_lbl.setFont(tabular_font(20, QFont.Weight.Normal))
         self.total_time_lbl.setStyleSheet(f"color:{TEXT_SECONDARY};background:transparent;")
         head.addWidget(self.total_time_lbl, 0, Qt.AlignmentFlag.AlignTop)
-        lay.addLayout(head)
+        self._lay.addLayout(head)
 
         self.strip = _FilmstripCanvas(playlist_getter, art_cache, show_labels=True)
         self.strip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -1195,11 +1432,28 @@ class PlaylistTimelineCard(QFrame):
         self.strip.filesDroppedAt.connect(self.filesDroppedAt)
         if resizable:
             self.strip.setMinimumHeight(100)
-            lay.addWidget(self.strip, 1)
+            self._lay.addWidget(self.strip, 1)
         else:
             self.strip.setFixedHeight(131 if compact else 156)
-            lay.addWidget(self.strip)
-            lay.addStretch(1)
+            self._lay.addWidget(self.strip)
+            self._lay.addStretch(1)
+
+    def set_ui_scale(self, scale: float) -> None:
+        s = max(0.45, min(2.4, float(scale)))
+        self._ui_scale = s
+        self.setMinimumHeight(max(96, round((184 if self._compact else 224) * s)))
+        m_h = max(10, round(20 * s))
+        m_v = max(7, round((14 if self._compact else 18) * s))
+        self._lay.setContentsMargins(m_h, m_v, m_h, m_v)
+        self._lay.setSpacing(max(5, round((10 if self._compact else 14) * s)))
+        self.title_lbl.setFont(ui_font(max(12, round((23 if self._compact else 26) * s)), QFont.Weight.DemiBold))
+        self.underline.setFixedSize(max(34, round(68 * s)), max(2, round(4 * s)))
+        self.total_time_lbl.setFont(tabular_font(max(11, round(20 * s)), QFont.Weight.Normal))
+        if self._resizable:
+            self.strip.setMinimumHeight(max(56, round(100 * s)))
+        else:
+            self.strip.setFixedHeight(max(64, round((131 if self._compact else 156) * s)))
+        self.strip.update()
 
     def sync_time(self, track_elapsed: float, track_duration: float) -> None:
         pl = self._get_playlist()
@@ -1223,5 +1477,140 @@ class MiniTimelineStrip(_FilmstripCanvas):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(playlist_getter, art_cache, show_labels=False, parent=parent)
+        self._base_h = 44 if not show_playhead else 38
         self.setProperty("showMiniPlayhead", show_playhead)
-        self.setFixedHeight(44 if not show_playhead else 38)
+        self.setFixedHeight(self._base_h)
+
+    def set_ui_scale(self, scale: float) -> None:
+        s = max(0.5, min(2.4, float(scale)))
+        self.setFixedHeight(max(22, round(self._base_h * s)))
+        self.update()
+
+
+# ---------------------------------------------------------------------------
+# Frameless Window Edge & Corner Resize Handles (Normal + Mini Mode)
+# ---------------------------------------------------------------------------
+class _ResizeGrip(QWidget):
+    def __init__(
+        self,
+        window: QWidget,
+        edges: Qt.Edge,
+        cursor: Qt.CursorShape,
+        *,
+        draw_corner_hint: bool = False,
+    ) -> None:
+        super().__init__(window)
+        self._win = window
+        self._edges = edges
+        self._draw_corner_hint = draw_corner_hint
+        self._manual_drag: tuple[QPoint, QRect] | None = None
+        self.setCursor(cursor)
+        self.setMouseTracking(True)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        if self._draw_corner_hint:
+            self.update()
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        if self._draw_corner_hint:
+            self.update()
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            wh = self._win.windowHandle()
+            if wh is not None and wh.startSystemResize(self._edges):
+                event.accept()
+                return
+            self._manual_drag = (event.globalPosition().toPoint(), QRect(self._win.geometry()))
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._manual_drag is not None and (event.buttons() & Qt.MouseButton.LeftButton):
+            origin, start = self._manual_drag
+            delta = event.globalPosition().toPoint() - origin
+            geom = QRect(start)
+            min_w = max(120, self._win.minimumWidth())
+            min_h = max(120, self._win.minimumHeight())
+            if self._edges & Qt.Edge.LeftEdge:
+                new_left = min(start.right() - min_w + 1, start.left() + delta.x())
+                geom.setLeft(new_left)
+            if self._edges & Qt.Edge.RightEdge:
+                new_right = max(start.left() + min_w - 1, start.right() + delta.x())
+                geom.setRight(new_right)
+            if self._edges & Qt.Edge.TopEdge:
+                new_top = min(start.bottom() - min_h + 1, start.top() + delta.y())
+                geom.setTop(new_top)
+            if self._edges & Qt.Edge.BottomEdge:
+                new_bottom = max(start.top() + min_h - 1, start.bottom() + delta.y())
+                geom.setBottom(new_bottom)
+            self._win.setGeometry(geom)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._manual_drag = None
+        super().mouseReleaseEvent(event)
+
+    def paintEvent(self, _e) -> None:
+        if not self._draw_corner_hint:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        alpha = 185 if self.underMouse() else 65
+        pen = QPen(QColor(255, 196, 132, alpha), 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        w, h = self.width(), self.height()
+        p.drawLine(QPointF(w - 11, h - 4), QPointF(w - 4, h - 11))
+        p.drawLine(QPointF(w - 7, h - 4), QPointF(w - 4, h - 7))
+
+
+class FramelessResizeHandles:
+    """Attach 8 invisible edge/corner resize grips to any frameless window."""
+
+    def __init__(self, window: QWidget, *, edge: int = 8, corner: int = 14) -> None:
+        self._win = window
+        self._edge = edge
+        self._corner = corner
+        specs = (
+            ("left", Qt.Edge.LeftEdge, Qt.CursorShape.SizeHorCursor, False),
+            ("right", Qt.Edge.RightEdge, Qt.CursorShape.SizeHorCursor, False),
+            ("top", Qt.Edge.TopEdge, Qt.CursorShape.SizeVerCursor, False),
+            ("bottom", Qt.Edge.BottomEdge, Qt.CursorShape.SizeVerCursor, False),
+            ("tl", Qt.Edge.TopEdge | Qt.Edge.LeftEdge, Qt.CursorShape.SizeFDiagCursor, False),
+            ("tr", Qt.Edge.TopEdge | Qt.Edge.RightEdge, Qt.CursorShape.SizeBDiagCursor, False),
+            ("bl", Qt.Edge.BottomEdge | Qt.Edge.LeftEdge, Qt.CursorShape.SizeBDiagCursor, False),
+            ("br", Qt.Edge.BottomEdge | Qt.Edge.RightEdge, Qt.CursorShape.SizeFDiagCursor, True),
+        )
+        self.grips: dict[str, _ResizeGrip] = {
+            name: _ResizeGrip(window, edges, cursor, draw_corner_hint=hint)
+            for name, edges, cursor, hint in specs
+        }
+
+    def update(self, target_rect: QRect | None = None) -> None:
+        hidden = self._win.isMaximized() or self._win.isFullScreen()
+        for grip in self.grips.values():
+            grip.setVisible(not hidden)
+        if hidden:
+            return
+
+        r = target_rect if target_rect is not None else self._win.rect()
+        e = self._edge
+        c = self._corner
+        tr_c = min(c, 8)  # Keep top-right close button unobstructed
+
+        self.grips["left"].setGeometry(r.left(), r.top() + c, e, max(0, r.height() - 2 * c))
+        self.grips["right"].setGeometry(r.right() - e + 1, r.top() + tr_c, e, max(0, r.height() - tr_c - c))
+        self.grips["top"].setGeometry(r.left() + c, r.top(), max(0, r.width() - c - tr_c), e)
+        self.grips["bottom"].setGeometry(r.left() + c, r.bottom() - e + 1, max(0, r.width() - 2 * c), e)
+        self.grips["tl"].setGeometry(r.left(), r.top(), c, c)
+        self.grips["tr"].setGeometry(r.right() - tr_c + 1, r.top(), tr_c, tr_c)
+        self.grips["bl"].setGeometry(r.left(), r.bottom() - c + 1, c, c)
+        self.grips["br"].setGeometry(r.right() - c + 1, r.bottom() - c + 1, c, c)
+        for grip in self.grips.values():
+            grip.raise_()

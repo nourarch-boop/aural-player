@@ -14,7 +14,14 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QPushButton
 
 from aural_player.engine import EqProcessor
 from aural_player.main import AuralPlayerWindow
-from aural_player.media_meta import Playlist, Track, parse_m3u, write_m3u8
+from aural_player.media_meta import (
+    Playlist,
+    Track,
+    _extract_best_video_thumbnail,
+    _score_cover_image,
+    parse_m3u,
+    write_m3u8,
+)
 from aural_player.nour_reference.colour_studio import ColourStudio
 
 
@@ -264,3 +271,98 @@ class PlayerTests(unittest.TestCase):
         self.assertEqual(studio.hex(), "#80ff3366")
         studio._use()
         self.assertEqual(studio.result_hex, "#80ff3366")
+
+    def test_transport_wing_buttons_step_tracks_in_all_tabs(self):
+        with TemporaryDirectory() as tmp:
+            window = AuralPlayerWindow(data_dir=Path(tmp).resolve())
+            try:
+                window.resize(1672, 941)
+                window.show()
+                count = len(window.playlist.tracks)
+                self.assertGreaterEqual(count, 2)
+                for tab in ("now", "playlists", "sound"):
+                    window.switch_tab(tab)
+                    self.app.processEvents()
+                    self.assertTrue(window.transport.prev_btn.isVisible())
+                    self.assertTrue(window.transport.next_btn.isVisible())
+                    self.assertTrue(window.transport.prev_btn.isEnabled())
+                    self.assertTrue(window.transport.next_btn.isEnabled())
+                    before = window.playlist.current_index
+                    QTest.mouseClick(window.transport.next_btn, Qt.MouseButton.LeftButton, pos=QPoint(30, 41))
+                    self.app.processEvents()
+                    self.assertEqual(window.playlist.current_index, (before + 1) % count)
+                    QTest.mouseClick(window.transport.prev_btn, Qt.MouseButton.LeftButton, pos=QPoint(34, 41))
+                    self.app.processEvents()
+                    self.assertEqual(window.playlist.current_index, before)
+            finally:
+                self._close_player(window)
+
+    def test_proportional_scaling_in_normal_and_mini_mode(self):
+        with TemporaryDirectory() as tmp:
+            window = AuralPlayerWindow(data_dir=Path(tmp).resolve())
+            try:
+                window.resize(1672, 941)
+                window.show()
+                self.app.processEvents()
+                self.assertEqual(len(window._resize_handles.grips), 8)
+                base_transport_h = window.transport.height()
+                base_play_w = window.transport.play_btn.width()
+                base_wing_w = window.transport.next_btn.width()
+                base_vol_w = window.now_view.vol_card.width()
+
+                window.resize(900, 520)
+                self.app.processEvents()
+                self.assertLess(window.transport.height(), base_transport_h * 0.7)
+                self.assertLess(window.transport.play_btn.width(), base_play_w * 0.7)
+                self.assertLess(window.transport.next_btn.width(), base_wing_w * 0.7)
+                self.assertLess(window.now_view.vol_card.width(), base_vol_w * 0.7)
+
+                mini = window._ensure_mini_window()
+                mini.show()
+                self.app.processEvents()
+                self.assertEqual(len(mini._resize_handles.grips), 8)
+                base_mini_w = mini.width()
+                base_mini_h = mini.height()
+                base_cover_w = mini.a_cover.width()
+                base_knob_w = mini.a_knob.width()
+
+                mini.resize(round(base_mini_w * 0.7), round(base_mini_h * 0.7))
+                self.app.processEvents()
+                self.assertLess(mini.a_cover.width(), base_cover_w)
+                self.assertLess(mini.a_knob.width(), base_knob_w)
+
+                mini.resize(round(base_mini_w * 1.35), round(base_mini_h * 1.35))
+                self.app.processEvents()
+                self.assertGreater(mini.a_cover.width(), base_cover_w * 1.2)
+                self.assertGreater(mini.a_knob.width(), base_knob_w * 1.2)
+            finally:
+                if window.mini_win is not None:
+                    mini_ref = window.mini_win
+                    window.mini_win = None
+                    self._close_player(mini_ref)
+                self._close_player(window)
+
+    def test_smart_video_thumbnail_skips_black_intro(self):
+        import subprocess
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            video = root / "black_intro.mp4"
+            res = subprocess.run(
+                [
+                    "ffmpeg", "-y", "-v", "quiet",
+                    "-f", "lavfi", "-i", "color=c=black:s=320x180:d=4",
+                    "-f", "lavfi", "-i", "testsrc2=s=320x180:d=6",
+                    "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]",
+                    "-map", "[v]", "-pix_fmt", "yuv420p", str(video),
+                ],
+                capture_output=True,
+                timeout=15,
+            )
+            self.assertEqual(res.returncode, 0)
+            out_thumb = root / "cover.jpg"
+            ok = _extract_best_video_thumbnail(video, 10.0, out_thumb)
+            self.assertTrue(ok)
+            self.assertTrue(out_thumb.is_file())
+            is_dark, score = _score_cover_image(out_thumb)
+            self.assertFalse(is_dark)
+            self.assertGreater(score, 20.0)

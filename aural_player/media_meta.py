@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import Iterable
 
 import numpy as np
-from PySide6.QtCore import QObject, QUrl, QUrlQuery, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtCore import QObject, Qt, QUrl, QUrlQuery, Signal
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
 from .theme import generate_scenic_artwork
@@ -410,6 +410,94 @@ def write_m3u8(playlist_path: Path, playlist: Playlist, relative: bool = False) 
 
 
 # ---------------------------------------------------------------------------
+# Smart Video Cover Quality Scoring & Inside-Video Snapshot Picker
+# ---------------------------------------------------------------------------
+def _score_cover_image(img_path: Path) -> tuple[bool, float]:
+    """Return (is_dark_or_blank, visual_score) for a candidate cover/thumbnail image."""
+    if not img_path.is_file() or img_path.stat().st_size <= 200:
+        return True, -1.0
+    img = QImage(str(img_path))
+    if img.isNull():
+        return True, -1.0
+    small = img.scaled(
+        96,
+        54,
+        Qt.AspectRatioMode.IgnoreAspectRatio,
+        Qt.TransformationMode.FastTransformation,
+    ).convertToFormat(QImage.Format.Format_RGB888)
+    w, h = small.width(), small.height()
+    bpl = small.bytesPerLine()
+    raw = bytes(small.constBits())
+    arr = np.frombuffer(raw, dtype=np.uint8).reshape(h, bpl)[:, : w * 3].reshape(h, w, 3).astype(np.float32)
+
+    luma = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+    dark_ratio = float(np.mean(luma < 28.0))
+    bright_ratio = float(np.mean(luma > 242.0))
+    mean_luma = float(np.mean(luma))
+    std_luma = float(np.std(luma))
+    saturation = float(np.mean(np.max(arr, axis=2) - np.min(arr, axis=2)))
+    edges = float(np.mean(np.abs(np.diff(luma, axis=1))) + np.mean(np.abs(np.diff(luma, axis=0))))
+
+    is_dark = (dark_ratio > 0.72) or (mean_luma < 32.0) or (std_luma < 14.0)
+    exposure = max(0.0, 1.0 - abs(mean_luma - 125.0) / 135.0)
+    clarity = ((1.0 - dark_ratio) ** 1.5) * (1.0 - 0.6 * bright_ratio)
+    score = clarity * (28.0 * exposure + 0.55 * std_luma + 0.45 * saturation + 0.70 * edges)
+    return is_dark, float(score)
+
+
+def _extract_best_video_thumbnail(video_path: Path, duration: float, out_path: Path) -> bool:
+    """Sample frames from inside a video and save the nicest non-black frame to out_path."""
+    dur = max(0.0, float(duration))
+    if dur >= 20.0:
+        seeks = [dur * f for f in (0.22, 0.35, 0.48, 0.62, 0.76)]
+    elif dur >= 6.0:
+        seeks = [dur * f for f in (0.25, 0.50, 0.75)]
+    elif dur > 0.5:
+        seeks = [dur * 0.5]
+    else:
+        seeks = [15.0, 35.0, 60.0, 2.0]
+
+    best_path: Path | None = None
+    best_score = -2.0
+    candidates: list[Path] = []
+    try:
+        for idx, seek in enumerate(seeks):
+            cand = out_path.with_name(f"{out_path.stem}_cand{idx}.jpg")
+            candidates.append(cand)
+            _run_media_tool(
+                [
+                    "ffmpeg", "-y", "-v", "quiet", "-ss", f"{seek:.2f}",
+                    "-i", str(video_path), "-an", "-vframes", "1",
+                    "-vf", "scale=640:-1", "-q:v", "3", str(cand),
+                ],
+                timeout=8,
+            )
+            if not cand.is_file() or cand.stat().st_size <= 200:
+                continue
+            is_dark, score = _score_cover_image(cand)
+            # Strongly prefer non-dark frames over dark ones
+            ranked = score + (100.0 if not is_dark else 0.0)
+            if ranked > best_score:
+                best_score = ranked
+                best_path = cand
+            # Early exit if we already found a vivid, clearly non-dark frame
+            if not is_dark and score >= 42.0:
+                break
+
+        if best_path is not None and best_path.is_file():
+            os.replace(best_path, out_path)
+            return True
+    finally:
+        for cand in candidates:
+            if cand != best_path and cand.is_file():
+                try:
+                    cand.unlink()
+                except OSError:
+                    pass
+    return False
+
+
+# ---------------------------------------------------------------------------
 # Background FFprobe / FFmpeg Metadata & Thumbnail Extractor
 # ---------------------------------------------------------------------------
 class MediaProber(QObject):
@@ -425,6 +513,48 @@ class MediaProber(QObject):
         for tr in tracks:
             if not tr.probed and tr.path and Path(tr.path).is_file():
                 self._pool.submit(self._probe_one, tr)
+
+    def refresh_dark_video_covers(self, tracks: Iterable[Track]) -> None:
+        """Re-extract covers for video tracks whose current cover is missing or mostly black."""
+        for tr in tracks:
+            if not tr.path:
+                continue
+            p = Path(tr.path)
+            if not p.is_file():
+                continue
+            is_vid = tr.is_video or (p.suffix.lower() in VIDEO_EXTS)
+            if not is_vid:
+                continue
+            needs_refresh = (
+                not tr.cover_path
+                or not Path(tr.cover_path).is_file()
+                or _score_cover_image(Path(tr.cover_path))[0]
+            )
+            if needs_refresh:
+                self._pool.submit(self._refresh_video_cover, tr)
+
+    def _refresh_video_cover(self, tr: Track) -> None:
+        p = Path(tr.path)
+        try:
+            dur = tr.duration
+            if dur <= 0.1:
+                res = _run_media_tool(
+                    ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", str(p)],
+                    capture_output=True, text=True, timeout=8,
+                )
+                if res.returncode == 0 and res.stdout:
+                    fmt = (json.loads(res.stdout).get("format") or {})
+                    if fmt.get("duration"):
+                        dur = max(0.0, float(fmt["duration"]))
+                        tr.duration = dur
+            digest = hashlib.sha1(f"{tr.path}:{p.stat().st_mtime_ns}".encode("utf-8")).hexdigest()[:16]
+            out_jpg = self.thumb_dir / f"{digest}_smart.jpg"
+            if _extract_best_video_thumbnail(p, dur, out_jpg):
+                tr.cover_path = str(out_jpg)
+                tr.is_video = True
+                self.trackProbed.emit(tr.path)
+        except Exception:
+            pass
 
     def _probe_one(self, tr: Track) -> None:
         p = Path(tr.path)
@@ -463,25 +593,23 @@ class MediaProber(QObject):
                             has_real_video = True
                 tr.is_video = has_real_video or (p.suffix.lower() in VIDEO_EXTS and not has_attached_pic)
 
-                # Extract cover art or video thumbnail if none set
-                if not tr.cover_path or not Path(tr.cover_path).is_file():
+                # Extract cover art or smart video thumbnail if none set (or if existing video cover is black/dark)
+                existing_ok = bool(tr.cover_path and Path(tr.cover_path).is_file())
+                if existing_ok and tr.is_video and _score_cover_image(Path(tr.cover_path))[0]:
+                    existing_ok = False
+                if not existing_ok:
                     digest = hashlib.sha1(f"{tr.path}:{p.stat().st_mtime_ns}".encode("utf-8")).hexdigest()[:16]
-                    out_png = self.thumb_dir / f"{digest}.jpg"
-                    if not out_png.is_file():
+                    out_png = self.thumb_dir / f"{digest}_smart.jpg"
+                    if not out_png.is_file() or (tr.is_video and _score_cover_image(out_png)[0]):
                         if has_attached_pic:
                             _run_media_tool(
                                 ["ffmpeg", "-y", "-v", "quiet", "-i", str(p), "-an", "-vframes", "1", str(out_png)],
                                 timeout=8,
                             )
+                            if tr.is_video and _score_cover_image(out_png)[0]:
+                                _extract_best_video_thumbnail(p, tr.duration, out_png)
                         elif tr.is_video:
-                            seek = min(2.0, max(0.0, tr.duration * 0.15))
-                            _run_media_tool(
-                                [
-                                    "ffmpeg", "-y", "-v", "quiet", "-ss", f"{seek:.2f}",
-                                    "-i", str(p), "-an", "-vframes", "1", "-vf", "scale=640:-1", str(out_png),
-                                ],
-                                timeout=8,
-                            )
+                            _extract_best_video_thumbnail(p, tr.duration, out_png)
                     if out_png.is_file() and out_png.stat().st_size > 200:
                         tr.cover_path = str(out_png)
         except Exception:

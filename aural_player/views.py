@@ -133,6 +133,7 @@ class NowPlayingHeroCard(QFrame):
         self.art_cache = art_cache
         self.setObjectName("heroCard")
         self.is_video = False
+        self._ui_scale = 1.0
         self.setFixedHeight(374)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
@@ -142,6 +143,18 @@ class NowPlayingHeroCard(QFrame):
 
         engine.videoFrameChanged.connect(lambda _img: self.update())
 
+    def set_ui_scale(self, scale: float) -> None:
+        self._ui_scale = max(0.45, min(2.4, float(scale)))
+        if self.is_video:
+            self.setMinimumHeight(max(120, round(230 * self._ui_scale)))
+            self.setMaximumHeight(16777215)
+        else:
+            self.setFixedHeight(max(170, round(374 * self._ui_scale)))
+        btn_sz = max(22, round(36 * self._ui_scale))
+        self.expand_btn.setFixedSize(btn_sz, btn_sz)
+        self._place_expand()
+        self.update()
+
     def sync(self) -> None:
         pl = self._get_playlist()
         tr = pl.current_track()
@@ -150,11 +163,11 @@ class NowPlayingHeroCard(QFrame):
             self.is_video = is_vid
             self.expand_btn.setVisible(is_vid)
             if is_vid:
-                self.setMinimumHeight(230)
+                self.setMinimumHeight(max(120, round(230 * self._ui_scale)))
                 self.setMaximumHeight(16777215)
                 self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
             else:
-                self.setFixedHeight(374)
+                self.setFixedHeight(max(170, round(374 * self._ui_scale)))
                 self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._place_expand()
         self.update()
@@ -282,40 +295,41 @@ class NowPlayingHeroCard(QFrame):
             p.drawRoundedRect(cov_rc, 14, 14)
 
             # Typography Stack
-            tx = cov_rc.right() + 38.0
-            avail_w = max(120.0, r.width() - tx - 40.0)
+            s = self._ui_scale
+            tx = cov_rc.right() + 38.0 * s
+            avail_w = max(80.0, r.width() - tx - 40.0 * s)
             title_txt = tr.display_title if tr else "Drop Music to Play"
             artist_txt = (tr.artist if tr and tr.artist else "Unknown Artist") if tr else "Drag files into playlist"
             album_txt = (tr.album if tr and tr.album else pl.name) if tr else pl.name
 
             ty = r.height() * 0.13
-            f_title = ui_font(53, QFont.Weight.Bold)
+            f_title = ui_font(max(18, round(53 * s)), QFont.Weight.Bold)
             p.setFont(f_title)
             p.setPen(QColor(TEXT_PRIMARY))
             p.drawText(
-                QRectF(tx, ty, avail_w, 56.0),
+                QRectF(tx, ty, avail_w, 56.0 * s),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 p.fontMetrics().elidedText(title_txt, Qt.TextElideMode.ElideRight, int(avail_w)),
             )
 
-            p.setFont(ui_font(31, QFont.Weight.Light))
+            p.setFont(ui_font(max(13, round(31 * s)), QFont.Weight.Light))
             p.setPen(QColor(TEXT_SECONDARY))
             p.drawText(
-                QRectF(tx, ty + 58.0, avail_w, 36.0),
+                QRectF(tx, ty + 58.0 * s, avail_w, 36.0 * s),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 p.fontMetrics().elidedText(artist_txt, Qt.TextElideMode.ElideRight, int(avail_w)),
             )
 
-            p.setFont(ui_font(24, QFont.Weight.Light))
+            p.setFont(ui_font(max(11, round(24 * s)), QFont.Weight.Light))
             p.setPen(QColor(TEXT_MUTED))
             p.drawText(
-                QRectF(tx, ty + 100.0, avail_w, 30.0),
+                QRectF(tx, ty + 100.0 * s, avail_w, 30.0 * s),
                 Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                 p.fontMetrics().elidedText(album_txt, Qt.TextElideMode.ElideRight, int(avail_w)),
             )
 
             # Signature Rose-to-Amber Gradient Underline Bar
-            ul_rc = QRectF(tx + 2.0, ty + 172.0, 96.0, 4.5)
+            ul_rc = QRectF(tx + 2.0 * s, ty + 172.0 * s, 96.0 * s, max(2.5, 4.5 * s))
             ul_g = QLinearGradient(ul_rc.topLeft(), ul_rc.topRight())
             ul_g.setColorAt(0.0, QColor("#f45a8f"))
             ul_g.setColorAt(1.0, QColor("#ff944d"))
@@ -351,6 +365,7 @@ class NowPlayingView(QWidget):
         top.setContentsMargins(0, 0, 0, 0)
         top.setSpacing(15)
 
+        self._top_lay = top
         self.hero = NowPlayingHeroCard(playlist_getter, engine, art_cache)
         self.hero.fullscreenRequested.connect(self.fullscreenRequested)
         top.addWidget(self.hero, 1)
@@ -365,6 +380,15 @@ class NowPlayingView(QWidget):
         self.timeline.trackSeekRequested.connect(self.trackSeekRequested)
         self.timeline.filesDroppedAt.connect(self.filesDroppedAt)
         lay.addWidget(self.timeline, 1)
+
+    def set_ui_scale(self, scale: float) -> None:
+        s = max(0.45, min(2.4, float(scale)))
+        self._layout.setSpacing(max(6, round(16 * s)))
+        self._top_lay.setSpacing(max(6, round(15 * s)))
+        self.hero.set_ui_scale(s)
+        self.vol_card.set_ui_scale(s)
+        self.timeline.set_ui_scale(s)
+        self.timeline.setMinimumHeight(max(104, round(230 * s)))
 
     def sync_all(self, elapsed: float, duration: float) -> None:
         was_video = self.hero.is_video
@@ -869,13 +893,13 @@ class PlaylistsView(QWidget):
         super().__init__(parent)
         self._get_playlist = playlist_getter
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(16)
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(16)
 
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(15)
+        self._top_lay = QHBoxLayout()
+        self._top_lay.setContentsMargins(0, 0, 0, 0)
+        self._top_lay.setSpacing(15)
 
         # Top-left Playlists Card
         self.card = QFrame()
@@ -884,41 +908,42 @@ class PlaylistsView(QWidget):
         self.card.setStyleSheet(
             f"QFrame#playlistsCard{{background:{CARD_BG};border:1px solid {CARD_BORDER};border-radius:16px;}}"
         )
-        card_lay = QHBoxLayout(self.card)
-        card_lay.setContentsMargins(24, 19, 20, 19)
-        card_lay.setSpacing(24)
+        self._card_lay = QHBoxLayout(self.card)
+        self._card_lay.setContentsMargins(24, 19, 20, 19)
+        self._card_lay.setSpacing(24)
 
         # Left column: Playlist Cover
         self.cover_w = _PlaylistCoverWidget(playlist_getter, art_cache)
-        card_lay.addWidget(self.cover_w, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._card_lay.addWidget(self.cover_w, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # Middle column: Title + Underline + Play playlist / Add files / Edit playlist
-        mid = QVBoxLayout()
-        mid.setContentsMargins(0, 25, 0, 14)
-        mid.setSpacing(14)
+        self._mid_lay = QVBoxLayout()
+        self._mid_lay.setContentsMargins(0, 25, 0, 14)
+        self._mid_lay.setSpacing(14)
         self.pl_title = QLabel("Amber Hours")
         self.pl_title.setFont(ui_font(35, QFont.Weight.Bold))
         self.pl_title.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;")
-        mid.addWidget(self.pl_title)
-        mid.addWidget(AccentUnderline(width=86, height=4))
-        mid.addSpacing(12)
+        self._mid_lay.addWidget(self.pl_title)
+        self.pl_underline = AccentUnderline(width=86, height=4)
+        self._mid_lay.addWidget(self.pl_underline)
+        self._mid_lay.addSpacing(12)
 
         self.btn_play = _ActionIconButton("Play playlist", "play")
         self.btn_play.setFixedWidth(252)
         self.btn_play.clicked.connect(self.playPlaylistRequested)
-        mid.addWidget(self.btn_play)
+        self._mid_lay.addWidget(self.btn_play)
 
         self.btn_add = _ActionIconButton("Add files", "add")
         self.btn_add.setFixedWidth(252)
         self.btn_add.clicked.connect(self.addFilesRequested)
-        mid.addWidget(self.btn_add)
+        self._mid_lay.addWidget(self.btn_add)
 
         self.btn_edit = _ActionIconButton("Edit playlist", "edit")
         self.btn_edit.setFixedWidth(252)
         self.btn_edit.clicked.connect(self._open_edit_menu)
-        mid.addWidget(self.btn_edit)
-        mid.addStretch(1)
-        card_lay.addLayout(mid)
+        self._mid_lay.addWidget(self.btn_edit)
+        self._mid_lay.addStretch(1)
+        self._card_lay.addLayout(self._mid_lay)
 
         # Right column: Scrollable Tracklist with Drag & Drop
         self.scroll = QScrollArea()
@@ -941,13 +966,13 @@ class PlaylistsView(QWidget):
         self.track_list.trackDetailsRequested.connect(self.trackDetailsRequested)
         self.track_list.filesDroppedAt.connect(self.filesDroppedAt)
         self.scroll.setWidget(self.track_list)
-        card_lay.addWidget(self.scroll, 1)
+        self._card_lay.addWidget(self.scroll, 1)
 
-        top.addWidget(self.card, 1)
+        self._top_lay.addWidget(self.card, 1)
 
         self.vol_card = PlaybackVolumeCard(engine, compact_height=False)
-        top.addWidget(self.vol_card, 0, Qt.AlignmentFlag.AlignTop)
-        lay.addLayout(top)
+        self._top_lay.addWidget(self.vol_card, 0, Qt.AlignmentFlag.AlignTop)
+        self._lay.addLayout(self._top_lay)
 
         self.timeline = PlaylistTimelineCard(playlist_getter, art_cache, compact=False)
         self.timeline.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -955,7 +980,30 @@ class PlaylistsView(QWidget):
         self.timeline.setMaximumHeight(340)
         self.timeline.trackSeekRequested.connect(self.trackSeekRequested)
         self.timeline.filesDroppedAt.connect(self.filesDroppedAt)
-        lay.addWidget(self.timeline, 1)
+        self._lay.addWidget(self.timeline, 1)
+
+    def set_ui_scale(self, scale: float) -> None:
+        s = max(0.45, min(2.4, float(scale)))
+        self._lay.setSpacing(max(6, round(16 * s)))
+        self._top_lay.setSpacing(max(6, round(15 * s)))
+        self.card.setFixedHeight(max(170, round(374 * s)))
+        self._card_lay.setContentsMargins(
+            max(10, round(24 * s)), max(8, round(19 * s)), max(10, round(20 * s)), max(8, round(19 * s))
+        )
+        self._card_lay.setSpacing(max(8, round(24 * s)))
+        self.cover_w.setFixedSize(max(110, round(276 * s)), max(114, round(286 * s)))
+        self._mid_lay.setContentsMargins(0, max(8, round(25 * s)), 0, max(6, round(14 * s)))
+        self._mid_lay.setSpacing(max(5, round(14 * s)))
+        self.pl_title.setFont(ui_font(max(14, round(35 * s)), QFont.Weight.Bold))
+        self.pl_underline.setFixedSize(max(40, round(86 * s)), max(2, round(4 * s)))
+        btn_w = max(120, round(252 * s))
+        self.btn_play.setFixedSize(btn_w, max(24, round(48 * s)))
+        self.btn_add.setFixedSize(btn_w, max(23, round(46 * s)))
+        self.btn_edit.setFixedSize(btn_w, max(23, round(46 * s)))
+        self.vol_card.set_ui_scale(s)
+        self.timeline.set_ui_scale(s)
+        self.timeline.setMinimumHeight(max(104, round(230 * s)))
+        self.timeline.setMaximumHeight(max(180, round(340 * max(1.0, s))))
 
     def _open_edit_menu(self) -> None:
         menu = QMenu(self)
@@ -1345,35 +1393,35 @@ class SoundView(QWidget):
         self.custom_colour_hex = "#fff45a8f"
         self.recent_colours: list[str] = []
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(12)
+        self._lay = QVBoxLayout(self)
+        self._lay.setContentsMargins(0, 0, 0, 0)
+        self._lay.setSpacing(12)
 
         # Row 1: Visualizer Banner + Playback Volume Card
-        top = QHBoxLayout()
-        top.setContentsMargins(0, 0, 0, 0)
-        top.setSpacing(15)
+        self._top_lay = QHBoxLayout()
+        self._top_lay.setContentsMargins(0, 0, 0, 0)
+        self._top_lay.setSpacing(15)
 
         self.banner = SoundBannerCard(playlist_getter, engine, art_cache)
-        top.addWidget(self.banner, 1)
+        self._top_lay.addWidget(self.banner, 1)
 
         self.vol_card = PlaybackVolumeCard(engine, compact_height=True)
-        top.addWidget(self.vol_card, 0, Qt.AlignmentFlag.AlignTop)
-        lay.addLayout(top)
+        self._top_lay.addWidget(self.vol_card, 0, Qt.AlignmentFlag.AlignTop)
+        self._lay.addLayout(self._top_lay)
 
         # Row 2: 9 Visualizer Style Pills (left) + 6 Colour Swatches & '+' Button (right)
-        strip = QHBoxLayout()
-        strip.setContentsMargins(4, 2, 4, 2)
-        strip.setSpacing(8)
+        self._strip_lay = QHBoxLayout()
+        self._strip_lay.setContentsMargins(4, 2, 4, 2)
+        self._strip_lay.setSpacing(8)
 
         self.style_btns: dict[str, PillButton] = {}
         for key, label_txt in SOUND_STYLES:
             b = PillButton(label_txt, px=12, pad=(14, 5), radius=13, active=(key == "stars"))
             b.clicked.connect(lambda _=False, k=key: self.set_style(k))
             self.style_btns[key] = b
-            strip.addWidget(b)
+            self._strip_lay.addWidget(b)
 
-        strip.addStretch(1)
+        self._strip_lay.addStretch(1)
 
         self.swatch_dots: dict[str, _ColourSwatchDot] = {}
         for tkey in QUICK_THEMES:
@@ -1381,25 +1429,25 @@ class SoundView(QWidget):
             dot.set_active(tkey == "gold")
             dot.clicked.connect(lambda _=False, k=tkey: self.set_theme(k))
             self.swatch_dots[tkey] = dot
-            strip.addWidget(dot)
+            self._strip_lay.addWidget(dot)
 
         self.custom_dot = _ColourSwatchDot("custom", size=23)
         self.custom_dot.hide()
         self.custom_dot.clicked.connect(lambda: self.set_theme("custom"))
-        strip.addWidget(self.custom_dot)
+        self._strip_lay.addWidget(self.custom_dot)
 
-        plus_btn = QPushButton("+")
-        plus_btn.setFixedSize(25, 25)
-        plus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        plus_btn.setToolTip("Open Colour Studio")
-        plus_btn.setFont(ui_font(15, QFont.Weight.Medium))
-        plus_btn.setStyleSheet(
+        self.plus_btn = QPushButton("+")
+        self.plus_btn.setFixedSize(25, 25)
+        self.plus_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.plus_btn.setToolTip("Open Colour Studio")
+        self.plus_btn.setFont(ui_font(15, QFont.Weight.Medium))
+        self.plus_btn.setStyleSheet(
             f"QPushButton{{background:{BTN_BG};color:{TEXT_PRIMARY};border:1px solid {BTN_BORDER};border-radius:12px;}}"
             f"QPushButton:hover{{background:{ON_BG};border-color:{ON_BORDER};}}"
         )
-        plus_btn.clicked.connect(self._open_colour_studio)
-        strip.addWidget(plus_btn)
-        lay.addLayout(strip)
+        self.plus_btn.clicked.connect(self._open_colour_studio)
+        self._strip_lay.addWidget(self.plus_btn)
+        self._lay.addLayout(self._strip_lay)
 
         # Row 3: 24-Band EQ Card
         self.eq_card = QFrame()
@@ -1408,16 +1456,16 @@ class SoundView(QWidget):
         self.eq_card.setStyleSheet(
             f"QFrame#eqCard{{background:{CARD_BG};border:1px solid {CARD_BORDER};border-radius:16px;}}"
         )
-        eq_lay = QVBoxLayout(self.eq_card)
-        eq_lay.setContentsMargins(20, 14, 20, 12)
-        eq_lay.setSpacing(6)
+        self._eq_lay = QVBoxLayout(self.eq_card)
+        self._eq_lay.setContentsMargins(20, 14, 20, 12)
+        self._eq_lay.setSpacing(6)
 
         eq_head = QHBoxLayout()
         eq_head.setSpacing(8)
-        eq_lbl = QLabel("24-band EQ" if engine.supports_live_eq else "EQ unavailable with Windows audio output")
-        eq_lbl.setFont(ui_font(19, QFont.Weight.DemiBold))
-        eq_lbl.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;")
-        eq_head.addWidget(eq_lbl)
+        self.eq_lbl = QLabel("24-band EQ" if engine.supports_live_eq else "EQ unavailable with Windows audio output")
+        self.eq_lbl.setFont(ui_font(19, QFont.Weight.DemiBold))
+        self.eq_lbl.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;")
+        eq_head.addWidget(self.eq_lbl)
         eq_head.addStretch(1)
 
         self.preset_btns: dict[str, PillButton] = {}
@@ -1427,21 +1475,49 @@ class SoundView(QWidget):
             pb.setEnabled(engine.supports_live_eq)
             self.preset_btns[pname] = pb
             eq_head.addWidget(pb)
-        eq_lay.addLayout(eq_head)
+        self._eq_lay.addLayout(eq_head)
 
         self.eq_canvas = _SplineEqCanvas(engine)
         self.eq_canvas.setEnabled(engine.supports_live_eq)
-        eq_lay.addWidget(self.eq_canvas, 1)
-        lay.addWidget(self.eq_card)
+        self._eq_lay.addWidget(self.eq_canvas, 1)
+        self._lay.addWidget(self.eq_card)
 
         # Row 4: Compact Playlist Timeline Card
         self.timeline = PlaylistTimelineCard(playlist_getter, art_cache, compact=True)
         self.timeline.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.timeline.trackSeekRequested.connect(self.trackSeekRequested)
         self.timeline.filesDroppedAt.connect(self.filesDroppedAt)
-        lay.addWidget(self.timeline, 1)
+        self._lay.addWidget(self.timeline, 1)
 
         engine.eqChanged.connect(self._sync_preset_pills)
+
+    def set_ui_scale(self, scale: float) -> None:
+        s = max(0.45, min(2.4, float(scale)))
+        self._lay.setSpacing(max(5, round(12 * s)))
+        self._top_lay.setSpacing(max(6, round(15 * s)))
+        self.banner.setFixedHeight(max(105, round(207 * s)))
+        self.vol_card.set_ui_scale(s)
+        self._strip_lay.setSpacing(max(3, round(8 * s)))
+        style_font = ui_font(max(8, round(12 * s)), QFont.Weight.Medium)
+        for b in self.style_btns.values():
+            b.setFont(style_font)
+        dot_sz = max(14, round(23 * s))
+        for d in self.swatch_dots.values():
+            d.setFixedSize(dot_sz, dot_sz)
+        self.custom_dot.setFixedSize(dot_sz, dot_sz)
+        plus_sz = max(16, round(25 * s))
+        self.plus_btn.setFixedSize(plus_sz, plus_sz)
+        self.plus_btn.setFont(ui_font(max(10, round(15 * s)), QFont.Weight.Medium))
+        self.eq_card.setFixedHeight(max(116, round(232 * s)))
+        self._eq_lay.setContentsMargins(
+            max(8, round(20 * s)), max(6, round(14 * s)), max(8, round(20 * s)), max(5, round(12 * s))
+        )
+        self.eq_lbl.setFont(ui_font(max(11, round(19 * s)), QFont.Weight.DemiBold))
+        preset_font = ui_font(max(8, round(13 * s)), QFont.Weight.Medium)
+        for pb in self.preset_btns.values():
+            pb.setFont(preset_font)
+        self.eq_canvas.setMinimumHeight(max(82, round(184 * s)))
+        self.timeline.set_ui_scale(s)
 
     def set_style(self, style_key: str) -> None:
         self.banner.style_key = style_key
