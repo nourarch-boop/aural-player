@@ -7,14 +7,19 @@ insert at that position. Drag rows to reorder the playlist.
 
 Windows x64
 -----------
-Download the Windows ZIP from GitHub Releases and extract the entire folder.
-Open "Aural Player.exe" inside the extracted folder. Python is bundled.
+Download and run the Windows x64 Setup EXE from GitHub Releases. Setup installs
+for the current Windows account and adds Aural Player to the Start menu.
+Uninstall it from Windows Settings under Installed apps.
+
+For portable use, extract the entire Windows ZIP and open "Aural Player.exe".
+Python is bundled in both editions.
 Install FFmpeg and add its bin folder to PATH for media tags, cover art and
 video thumbnail extraction. Windows uses direct system audio output.
 The live equalizer is unavailable in this Windows build.
 
 To build on Windows, install the project and PyInstaller into a Python
-environment and run packaging/windows/build.ps1 from PowerShell.
+environment and run packaging/windows/build.ps1 from PowerShell. With Inno
+Setup installed, run packaging/windows/build-setup.ps1 to create Setup.
 
 Running from source
 -------------------

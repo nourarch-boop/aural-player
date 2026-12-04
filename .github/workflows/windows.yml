@@ -32,6 +32,18 @@ jobs:
       - name: Build and smoke-test the portable app
         shell: pwsh
         run: ./packaging/windows/build.ps1
+      - name: Build and verify Windows Setup
+        shell: pwsh
+        run: ./packaging/windows/build-setup.ps1 -Verify
+      - name: Upload Windows Setup
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: aural-player-windows-setup
+          path: |
+            dist/*-Windows-x64-Setup.exe
+            dist/*-Windows-x64-Setup.exe.sha256
+          if-no-files-found: error
+          compression-level: 0
       - name: Upload the Windows package
         uses: actions/upload-artifact@v7.0.2
         with:
