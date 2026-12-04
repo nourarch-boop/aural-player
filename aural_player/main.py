@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QPoint, QRectF, QStandardPaths, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QRectF, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -449,13 +449,7 @@ class AuralPlayerWindow(QWidget):
         self.playlist.current_index = index
         tr = self.playlist.tracks[index]
         self.bilingual.resolve_for_track(tr)
-        self.engine.load_file(tr.path, nominal_duration=tr.duration, auto_play=auto_play)
-        if start_sec > 0.05:
-            def seek_loaded_track():
-                if self.playlist.current_track() is tr:
-                    self.engine.seek_seconds(start_sec)
-
-            QTimer.singleShot(40, self, seek_loaded_track)
+        self.engine.load_file(tr.path, nominal_duration=tr.duration, auto_play=auto_play, start_sec=start_sec)
         self._sync_all_views()
         if self.mini_win is not None and self.mini_win.isVisible():
             self.mini_win.sync_mode_and_meta()
@@ -705,6 +699,14 @@ class AuralPlayerWindow(QWidget):
                 write_m3u8(out, self.playlist)
 
     def _on_position_changed(self, el: float, du: float) -> None:
+        track = self.playlist.current_track()
+        if track and not self.engine.demo_visuals:
+            actual = self.engine.player.duration() / 1000.0
+            if actual > 0 and abs(track.duration - actual) > 0.01:
+                if self.engine.player.source() == QUrl.fromLocalFile(track.path):
+                    for entry in self.playlist.tracks:
+                        if entry.path == track.path:
+                            entry.duration = actual
         self._sync_all_views(el, du)
 
     def _sync_all_views(self, el: float | None = None, du: float | None = None) -> None:

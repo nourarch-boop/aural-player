@@ -1414,7 +1414,7 @@ class SoundView(QWidget):
 
         eq_head = QHBoxLayout()
         eq_head.setSpacing(8)
-        eq_lbl = QLabel("24-band EQ")
+        eq_lbl = QLabel("24-band EQ" if engine.supports_live_eq else "EQ unavailable with Windows audio output")
         eq_lbl.setFont(ui_font(19, QFont.Weight.DemiBold))
         eq_lbl.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;")
         eq_head.addWidget(eq_lbl)
@@ -1424,11 +1424,13 @@ class SoundView(QWidget):
         for pname in QUICK_PRESETS:
             pb = PillButton(pname, px=13, pad=(18, 5), radius=13, active=(pname == engine.preset_name))
             pb.clicked.connect(lambda _=False, n=pname: self._pick_preset(n))
+            pb.setEnabled(engine.supports_live_eq)
             self.preset_btns[pname] = pb
             eq_head.addWidget(pb)
         eq_lay.addLayout(eq_head)
 
         self.eq_canvas = _SplineEqCanvas(engine)
+        self.eq_canvas.setEnabled(engine.supports_live_eq)
         eq_lay.addWidget(self.eq_canvas, 1)
         lay.addWidget(self.eq_card)
 

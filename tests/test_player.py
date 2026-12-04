@@ -1,4 +1,5 @@
 import os
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -46,6 +47,42 @@ class PlayerTests(unittest.TestCase):
             actual = parse_m3u(m3u)
             self.assertEqual([(t.path, t.title, t.artist, t.duration) for t in actual],
                              [(t.path, t.title, t.artist, t.duration) for t in playlist.tracks])
+
+    def test_current_track_scrubs_with_duration_from_qt(self):
+        with TemporaryDirectory() as tmp:
+            window = AuralPlayerWindow(data_dir=Path(tmp).resolve())
+            try:
+                window.resize(1672, 941)
+                window.show()
+                window.switch_tab("now")
+                track = window.playlist.tracks[0]
+                track.duration = 0.0  # No external ffprobe metadata.
+                window.play_track_at(0, auto_play=False, start_sec=2.0)
+                player = window.engine.player
+                for _ in range(80):
+                    if player.isSeekable() and player.position() >= 1900:
+                        break
+                    QTest.qWait(50)
+                self.assertTrue(player.isSeekable())
+                self.assertAlmostEqual(player.position() / 1000.0, 2.0, places=1)
+                self.assertGreater(track.duration, 10)
+                self.assertFalse(window.engine.is_playing())
+
+                strip = window.now_view.timeline.strip
+                card = strip._rects()[0]
+                QTest.mouseClick(strip, Qt.MouseButton.LeftButton,
+                                 pos=QPoint(round(card.center().x()), round(card.center().y())))
+                for _ in range(80):
+                    if abs(player.position() - track.duration * 500) < 100:
+                        break
+                    QTest.qWait(50)
+                self.assertLess(abs(player.position() - track.duration * 500), 100)
+                self.assertFalse(window.engine.is_playing())
+                if sys.platform == "win32":
+                    self.assertIs(player.audioOutput(), window.engine.audio)
+                    self.assertIsNotNone(player.audioBufferOutput())
+            finally:
+                self._close_player(window)
 
     def test_eq_streaming(self):
         rate = 48000

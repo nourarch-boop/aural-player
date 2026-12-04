@@ -37,7 +37,7 @@ jobs:
         with:
           name: aural-player-windows-x64
           path: |
-            dist/Aural-Player-V1.0-Windows-x64.zip
-            dist/Aural-Player-V1.0-Windows-x64.zip.sha256
+            dist/Aural-Player-V1.0.1-Windows-x64.zip
+            dist/Aural-Player-V1.0.1-Windows-x64.zip.sha256
           if-no-files-found: error
           compression-level: 0

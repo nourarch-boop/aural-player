@@ -28,7 +28,7 @@ try {
         throw 'The Qt Windows platform plugin is missing.'
     }
     Copy-Item README.txt $Bundle
-    $Zip = Join-Path $Root 'dist/Aural-Player-V1.0-Windows-x64.zip'
+    $Zip = Join-Path $Root 'dist/Aural-Player-V1.0.1-Windows-x64.zip'
     Compress-Archive -Path $Bundle -DestinationPath $Zip -CompressionLevel Optimal -Force
     $Hash = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
     "$Hash  $([IO.Path]::GetFileName($Zip))" | Set-Content -Encoding ascii "$Zip.sha256"

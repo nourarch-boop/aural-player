@@ -948,7 +948,7 @@ class _FilmstripCanvas(QWidget):
         for idx, rc in enumerate(rects):
             if x <= rc.right() or idx == len(rects) - 1:
                 frac = max(0.0, min(1.0, (x - rc.left()) / max(1.0, rc.width())))
-                dur = pl.tracks[idx].duration
+                dur = self.duration if idx == pl.current_index and self.duration > 0 else pl.tracks[idx].duration
                 self.trackSeekRequested.emit(idx, frac * dur if dur > 0 else 0.0)
                 return
 

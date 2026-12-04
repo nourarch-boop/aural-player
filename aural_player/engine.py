@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import math
+import os
+import sys
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -161,6 +163,8 @@ class PlaybackEngine(QObject):
         self.custom_gains = list(self.eq_gains)
 
         self._nominal_duration = 0.0
+        self._pending_seek: float | None = None
+        self.supports_live_eq = sys.platform != "win32"
         self._display_pos_override: float | None = None
         self._current_source_path = ""
 
@@ -196,6 +200,7 @@ class PlaybackEngine(QObject):
         self.player.playbackStateChanged.connect(self._on_playback_state)
         self.player.positionChanged.connect(self._on_position_ms)
         self.player.durationChanged.connect(self._on_duration_ms)
+        self.player.seekableChanged.connect(self._apply_pending_seek)
         self.player.mediaStatusChanged.connect(self._on_media_status)
 
         self._configure_audio_route()
@@ -290,8 +295,11 @@ class PlaybackEngine(QObject):
         self.eqChanged.emit()
 
     # ---- Track Loading, Seeking, Play/Pause, Stop ----------------------------
-    def load_file(self, path: str, nominal_duration: float = 0.0, auto_play: bool = False) -> None:
+    def load_file(
+        self, path: str, nominal_duration: float = 0.0, auto_play: bool = False, start_sec: float = 0.0,
+    ) -> None:
         self._display_pos_override = None
+        self._pending_seek = None
         safe_stop_player(self.player)
         self._flush_dsp()
         self.latest_video_image = QImage()
@@ -299,10 +307,12 @@ class PlaybackEngine(QObject):
         self._current_source_path = path
         self._nominal_duration = max(0.0, float(nominal_duration))
         if path:
+            if start_sec > 0:
+                self._pending_seek = start_sec
             self.player.setSource(QUrl.fromLocalFile(path))
             if auto_play:
                 self.player.play()
-        self.positionChanged.emit(0.0, self.duration_seconds())
+        self.positionChanged.emit(self.position_seconds(), self.duration_seconds())
         self.stateChanged.emit(self.is_playing())
 
     def play(self) -> None:
@@ -324,42 +334,39 @@ class PlaybackEngine(QObject):
 
     def stop(self) -> None:
         self._display_pos_override = None
+        self._pending_seek = None
         safe_stop_player(self.player)
         self._flush_dsp()
         self.positionChanged.emit(0.0, self.duration_seconds())
         self.stateChanged.emit(False)
 
     def duration_seconds(self) -> float:
-        real_d = self.player.duration() / 1000.0
-        # Starter ambient wavs are 12s loops representing full album durations unless user loaded real files
-        if self._nominal_duration > 20.0 and real_d < 15.0:
+        if self.demo_visuals and self._display_pos_override is not None:
             return self._nominal_duration
-        return real_d if real_d > 0.1 else self._nominal_duration
+        real_duration = self.player.duration() / 1000.0
+        return real_duration if real_duration > 0 else self._nominal_duration
 
     def position_seconds(self) -> float:
         if self._display_pos_override is not None:
             return self._display_pos_override
-        dur = self.duration_seconds()
-        real_d = self.player.duration() / 1000.0
-        pos = self.player.position() / 1000.0
-        if dur > 20.0 and 0.5 < real_d < 15.0:
-            # Map position smoothly when playing the compact starter demo loop
-            return min(dur, pos)
-        return max(0.0, min(dur, pos) if dur > 0 else pos)
+        return self.player.position() / 1000.0
 
     def seek_seconds(self, seconds: float) -> None:
-        dur = self.duration_seconds()
-        target = max(0.0, min(dur, float(seconds)) if dur > 0 else float(seconds))
-        real_d = self.player.duration() / 1000.0
-        if dur > 20.0 and 0.0 <= real_d < 15.0:
-            self._display_pos_override = target
-            if real_d > 0.5:
-                self.player.setPosition(int((target % real_d) * 1000))
-            self.positionChanged.emit(target, dur)
+        if self.player.source().isEmpty():
             return
         self._display_pos_override = None
-        self.player.setPosition(int(target * 1000))
-        self.positionChanged.emit(target, dur)
+        self._pending_seek = max(0.0, float(seconds))
+        self._apply_pending_seek()
+
+    def _apply_pending_seek(self, _seekable: bool = True) -> None:
+        if self._pending_seek is None or not self.player.isSeekable() or self.player.duration() <= 0:
+            return
+        if self.player.mediaStatus() == QMediaPlayer.MediaStatus.LoadingMedia:
+            return
+        position = min(self.player.duration(), round(self._pending_seek * 1000))
+        self._pending_seek = None
+        self._flush_dsp()
+        self.player.setPosition(position)
 
     def set_snapshot_state(self, elapsed_sec: float, nominal_duration: float, seed: float = 2.4) -> None:
         """Populate deterministic rich musical spectrum & exact clock for pixel snapshot verification."""
@@ -373,12 +380,13 @@ class PlaybackEngine(QObject):
     # ---- Internal Audio DSP & Spectrum Hooks ---------------------------------
     def _configure_audio_route(self) -> None:
         self._flush_dsp()
-        # In offscreen snapshot mode, avoid opening hardware audio sinks
-        import os
-        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+        # Keep Qt's direct system audio output attached on Windows.
+        if not self.supports_live_eq and not self.demo_visuals:
+            self.player.setAudioOutput(self.audio)
+        elif os.environ.get("QT_QPA_PLATFORM") == "offscreen":
             self.player.setAudioOutput(None)
-            return
-        self.player.setAudioOutput(None if self.eq_active() else self.audio)
+        else:
+            self.player.setAudioOutput(None if self.eq_active() else self.audio)
 
     def _sync_sink_volume(self) -> None:
         if self.dsp_sink is not None:
@@ -411,10 +419,15 @@ class PlaybackEngine(QObject):
             self.positionChanged.emit(self.position_seconds(), self.duration_seconds())
 
     def _on_duration_ms(self, _dur_ms: int) -> None:
+        self._apply_pending_seek()
         self.positionChanged.emit(self.position_seconds(), self.duration_seconds())
 
     def _on_media_status(self, status: QMediaPlayer.MediaStatus) -> None:
-        if status == QMediaPlayer.MediaStatus.EndOfMedia:
+        if status == QMediaPlayer.MediaStatus.InvalidMedia:
+            self._pending_seek = None
+        elif status == QMediaPlayer.MediaStatus.LoadedMedia:
+            self._apply_pending_seek()
+        elif status == QMediaPlayer.MediaStatus.EndOfMedia:
             self.trackFinished.emit()
 
     def _on_video_frame(self, frame: QVideoFrame) -> None:
@@ -429,7 +442,7 @@ class PlaybackEngine(QObject):
             return
         fmt = QAudioFormat(buffer.format())
         if fmt.sampleFormat() != QAudioFormat.SampleFormat.Float or fmt.channelCount() not in (1, 2):
-            if self.eq_active():
+            if self.supports_live_eq and self.eq_active():
                 self.player.setAudioOutput(self.audio)
             return
 
@@ -441,11 +454,7 @@ class PlaybackEngine(QObject):
             silent = self._muted or self._volume <= 0.001
             self._target_levels = np.zeros(BARS, dtype=float) if silent else self.analyser.levels()
 
-        if not self.eq_active():
-            return
-
-        import os
-        if os.environ.get("QT_QPA_PLATFORM") == "offscreen":
+        if not self.supports_live_eq or not self.eq_active() or os.environ.get("QT_QPA_PLATFORM") == "offscreen":
             return
 
         if fmt.channelConfig() == QAudioFormat.ChannelConfig.ChannelConfigUnknown:
