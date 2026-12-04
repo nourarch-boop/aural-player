@@ -47,12 +47,14 @@ CURATED_ARABIC: dict[str, str] = {
 def _run_media_tool(args: list[str], **kwargs) -> subprocess.CompletedProcess:
     """Launch the system FFmpeg tools with their own library search path."""
     env = os.environ.copy()
-    if getattr(sys, "frozen", False):
+    if sys.platform.startswith("linux") and getattr(sys, "frozen", False):
         original = env.pop("LD_LIBRARY_PATH_ORIG", None)
         if original is None:
             env.pop("LD_LIBRARY_PATH", None)
         else:
             env["LD_LIBRARY_PATH"] = original
+    if sys.platform == "win32":
+        kwargs.setdefault("creationflags", subprocess.CREATE_NO_WINDOW)
     return subprocess.run(args, env=env, **kwargs)
 
 
