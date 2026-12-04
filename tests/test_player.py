@@ -6,7 +6,7 @@ import unittest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import numpy as np
-from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPoint, QPointF, Qt, QTimer, QUrl
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QMouseEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFileDialog, QLineEdit, QPushButton
@@ -23,9 +23,14 @@ class PlayerTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
         cls.app.setApplicationName("Aural Player Tests")
 
+    def _close_player(self, window):
+        window.close()
+        window.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
     def test_timeline_and_m3u8_round_trip(self):
         with TemporaryDirectory() as tmp:
-            path = Path(tmp)
+            path = Path(tmp).resolve()
             files = [path / "أغنية.wav", path / "other.wav"]
             for media in files:
                 media.touch()
@@ -60,7 +65,7 @@ class PlayerTests(unittest.TestCase):
 
     def test_drop_insert_append_and_reorder(self):
         with TemporaryDirectory() as tmp:
-            window = AuralPlayerWindow(data_dir=Path(tmp))
+            window = AuralPlayerWindow(data_dir=Path(tmp).resolve())
             try:
                 window.resize(1672, 941)
                 window.show()
@@ -110,11 +115,11 @@ class PlayerTests(unittest.TestCase):
             finally:
                 window.prober._pool.shutdown(wait=True)
                 self.app.processEvents()
-                window.close()
+                self._close_player(window)
 
     def test_add_files_button_imports_and_reveals_local_files(self):
         with TemporaryDirectory() as tmp:
-            window = AuralPlayerWindow(data_dir=Path(tmp))
+            window = AuralPlayerWindow(data_dir=Path(tmp).resolve())
             try:
                 window.resize(1672, 941)
                 window.show()
@@ -152,11 +157,11 @@ class PlayerTests(unittest.TestCase):
             finally:
                 window.prober._pool.shutdown(wait=True)
                 self.app.processEvents()
-                window.close()
+                self._close_player(window)
 
     def test_visualizer_can_switch_across_tabs_with_video_selected(self):
         with TemporaryDirectory() as tmp:
-            window = AuralPlayerWindow(data_dir=Path(tmp), demo_visuals=True)
+            window = AuralPlayerWindow(data_dir=Path(tmp).resolve(), demo_visuals=True)
             try:
                 window.playlist.current_track().is_video = True
                 window.engine.set_snapshot_state(10.0, 30.0)
@@ -181,11 +186,11 @@ class PlayerTests(unittest.TestCase):
                     frames.append(transport.grab().toImage().copy(0, 0, 400, 100))
                 self.assertTrue(all(a != b for index, a in enumerate(frames) for b in frames[index + 1:]))
             finally:
-                window.close()
+                self._close_player(window)
 
     def test_video_and_timeline_expand_with_window_and_fullscreen_controls(self):
         with TemporaryDirectory() as tmp:
-            window = AuralPlayerWindow(data_dir=Path(tmp), demo_visuals=True)
+            window = AuralPlayerWindow(data_dir=Path(tmp).resolve(), demo_visuals=True)
             try:
                 window.playlist.current_track().is_video = True
                 window.switch_tab("now")
@@ -213,7 +218,7 @@ class PlayerTests(unittest.TestCase):
                 overlay.set_controls_visible(False)
                 self.assertFalse(overlay.timeline.isVisible())
             finally:
-                window.close()
+                self._close_player(window)
 
     def test_colour_studio_uses_nour_picker(self):
         studio = ColourStudio(None, "#80ff3366", [])
