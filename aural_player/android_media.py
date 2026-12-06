@@ -52,11 +52,10 @@ def _copy_document(address: str, destination: Path) -> Path:
         destination.parent.mkdir(parents=True, exist_ok=True)
         with NamedTemporaryFile(dir=destination.parent, delete=False) as temporary:
             try:
-                while not source.atEnd():
-                    data = bytes(source.read(1024 * 1024))
-                    if not data:
-                        raise OSError(source.errorString())
+                while data := bytes(source.read(1024 * 1024)):
                     temporary.write(data)
+                if source.error() != QFile.FileError.NoError:
+                    raise OSError(source.errorString())
                 temporary.flush()
                 Path(temporary.name).replace(destination)
             finally:
