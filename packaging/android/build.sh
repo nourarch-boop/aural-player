@@ -45,6 +45,15 @@ pyside6-android-deploy --init --name auralplayer --wheel-pyside "$pyside" \
     --wheel-shiboken "$shiboken" --ndk-path "$ndk" --sdk-path "$sdk" \
     --extra-modules Svg --keep-deployment-files -f
 
+# The Qt bootstrap's Activity must forward picker results to QtActivity.
+p4a="$build/python-for-android"
+if [[ ! -d "$p4a/.git" ]]; then
+    git init -q "$p4a"
+    git -C "$p4a" fetch --depth=1 https://github.com/kivy/python-for-android.git 58d21141f17c889bf8585f5665921d72028f8831
+    git -C "$p4a" checkout --detach FETCH_HEAD
+fi
+python "$repo/packaging/android/fix-picker-bridge.py" "$p4a"
+
 python - "$build" "$pyside" <<'PY'
 import configparser
 from pathlib import Path
@@ -71,6 +80,7 @@ config["app"].update({
     "source.exclude_dirs": "deployment",
     "icon.filename": str(build / "icon.png"),
     "android.skip_update": "True",
+    "p4a.source_dir": str(build / "python-for-android"),
     "android.permissions": "INTERNET,ACCESS_NETWORK_STATE,MODIFY_AUDIO_SETTINGS",
     "android.add_libs_arm64_v8a": str(build / "native" / "*.so"),
 })
