@@ -609,7 +609,9 @@ class MiniPlayerWindow(QWidget):
         if QGuiApplication.platformName() != "wayland":
             return
         try:
-            from PySide6.QtDBus import QDBusConnection, QDBusInterface
+            from importlib import import_module
+            dbus = import_module("PySide6.QtDBus")
+            QDBusConnection, QDBusInterface = dbus.QDBusConnection, dbus.QDBusInterface
             bus = QDBusConnection.sessionBus()
             if not bus.isConnected():
                 return

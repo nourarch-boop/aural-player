@@ -47,6 +47,10 @@ CURATED_ARABIC: dict[str, str] = {
 def _run_media_tool(args: list[str], **kwargs) -> subprocess.CompletedProcess:
     """Launch the system FFmpeg tools with their own library search path."""
     env = os.environ.copy()
+    if sys.platform == "android":
+        from .android_media import packaged_media_tool
+
+        args = [str(packaged_media_tool(args[0])), *args[1:]]
     if sys.platform.startswith("linux") and getattr(sys, "frozen", False):
         original = env.pop("LD_LIBRARY_PATH_ORIG", None)
         if original is None:
@@ -756,7 +760,7 @@ def ensure_demo_video(dest_mp4: Path, audio_wav: Path) -> None:
                 "-i", str(audio_wav),
                 "-t", "12",
                 "-vf", "scale=1280:720:force_original_aspect_ratio=increase,crop=1280:720",
-                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                "-c:v", *(["mpeg4"] if sys.platform == "android" else ["libx264", "-preset", "ultrafast"]), "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-shortest",
                 str(dest_mp4),
             ],

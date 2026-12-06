@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -154,7 +155,8 @@ class AuralPlayerWindow(QWidget):
         init_w = min(1672, screen.width() - 32) if screen else 1672
         init_h = min(941, screen.height() - 32) if screen else 941
         self.resize(init_w, init_h)
-        self.setMinimumSize(640, 420)
+        if sys.platform != "android":
+            self.setMinimumSize(640, 420)
         self._ui_scale = 0.0
 
         # Core Models & Services
@@ -349,7 +351,8 @@ class AuralPlayerWindow(QWidget):
                     self.engine.seek_seconds(0.0)
 
         self.switch_tab(self.active_tab)
-        self._resize_handles = FramelessResizeHandles(self, edge=8, corner=14)
+        if sys.platform != "android":
+            self._resize_handles = FramelessResizeHandles(self, edge=8, corner=14)
         self._apply_ui_scale()
         self._sync_all_views()
 
@@ -630,15 +633,63 @@ class AuralPlayerWindow(QWidget):
             self.playlists_view.cover_w.sync()
             self.sound_view.banner.update()
 
+    def _pick_files(self, title: str, types: str, *, multiple: bool = False) -> list[str]:
+        if sys.platform != "android":
+            options = QFileDialog.Option.DontUseNativeDialog
+            if multiple:
+                files, _ = QFileDialog.getOpenFileNames(self, title, str(Path.home()), types, options=options)
+                return files
+            file, _ = QFileDialog.getOpenFileName(self, title, str(Path.home()), types, options=options)
+            return [file] if file else []
+
+        from .android_media import import_document
+
+        if multiple:
+            urls, _ = QFileDialog.getOpenFileUrls(self, title, QUrl(), types)
+        else:
+            url, _ = QFileDialog.getOpenFileUrl(self, title, QUrl(), types)
+            urls = [] if url.isEmpty() else [url]
+        files = []
+        for url in urls:
+            try:
+                files.append(str(import_document(url, self.data_dir / "imported_media")))
+            except OSError as error:
+                QMessageBox.warning(self, title, str(error))
+        return files
+
+    def _pick_android_media_folder(self) -> Path | None:
+        from .android_media import import_folder
+
+        url = QFileDialog.getExistingDirectoryUrl(self, "Choose a media folder", QUrl())
+        if url.isEmpty():
+            return None
+        try:
+            return import_folder(url, self.data_dir / "imported_media", MEDIA_EXTS | PLAYLIST_EXTS)
+        except OSError as error:
+            QMessageBox.warning(self, "Add media folder", str(error))
+            return None
+
     def open_add_files_dialog(self) -> None:
         exts = " ".join(f"*{e}" for e in sorted(MEDIA_EXTS | PLAYLIST_EXTS))
-        files, _ = QFileDialog.getOpenFileNames(
-            self,
-            "Add Music, Video, or Playlist Files",
-            str(Path.home()),
-            f"Media & Playlists ({exts});;All Files (*)",
-            options=QFileDialog.Option.DontUseNativeDialog,
-        )
+        if sys.platform == "android":
+            choice = QMessageBox(self)
+            choice.setWindowTitle("Add media")
+            choice.setText("Choose files or a folder")
+            files_button = choice.addButton("Files", QMessageBox.ButtonRole.ActionRole)
+            folder_button = choice.addButton("Folder", QMessageBox.ButtonRole.ActionRole)
+            choice.addButton(QMessageBox.StandardButton.Cancel)
+            choice.exec()
+            if choice.clickedButton() is folder_button:
+                folder = self._pick_android_media_folder()
+                files = [str(folder)] if folder else []
+            elif choice.clickedButton() is files_button:
+                files = self._pick_files("Add Music, Video, or Playlist Files",
+                                         f"Media & Playlists ({exts});;All Files (*)", multiple=True)
+            else:
+                return
+        else:
+            files = self._pick_files("Add Music, Video, or Playlist Files",
+                                     f"Media & Playlists ({exts});;All Files (*)", multiple=True)
         if files:
             first_added = len(self.playlist.tracks)
             added = self.insert_dropped_files(files)
@@ -657,12 +708,9 @@ class AuralPlayerWindow(QWidget):
                 self._sync_all_views()
                 self._save_session()
         elif action == "cover":
-            fp, _ = QFileDialog.getOpenFileName(
-                self, "Choose Playlist Cover", str(Path.home()), "Images (*.png *.jpg *.jpeg *.webp)",
-                options=QFileDialog.Option.DontUseNativeDialog,
-            )
-            if fp:
-                self.playlist.cover_path = fp
+            files = self._pick_files("Choose Playlist Cover", "Images (*.png *.jpg *.jpeg *.webp)")
+            if files:
+                self.playlist.cover_path = files[0]
                 self._sync_all_views()
                 self._save_session()
         elif action == "new":
@@ -679,13 +727,25 @@ class AuralPlayerWindow(QWidget):
             self._sync_all_views()
             self._save_session()
         elif action == "open_m3u":
-            fp, _ = QFileDialog.getOpenFileName(
-                self, "Open M3U / M3U8 Playlist", str(Path.home()), "Playlists (*.m3u *.m3u8)",
-                options=QFileDialog.Option.DontUseNativeDialog,
-            )
-            if fp:
-                p = Path(fp)
+            files = self._pick_files("Open M3U / M3U8 Playlist", "Playlists (*.m3u *.m3u8)")
+            if files:
+                p = Path(files[0])
                 tracks = parse_m3u(p)
+                if not tracks and sys.platform == "android":
+                    answer = QMessageBox.question(
+                        self, "Find playlist media",
+                        "No tracks were found. Choose the folder that contains this playlist and its media?",
+                    )
+                    if answer != QMessageBox.StandardButton.Yes:
+                        return
+                    folder = self._pick_android_media_folder()
+                    if not folder:
+                        return
+                    candidates = list(folder.rglob(p.name))
+                    tracks = parse_m3u(candidates[0]) if len(candidates) == 1 else []
+                    if not tracks:
+                        QMessageBox.information(self, "Open playlist", "No referenced tracks could be opened.")
+                        return
                 for track in tracks:
                     self._apply_song_details(track)
                 self.engine.stop()
@@ -697,6 +757,23 @@ class AuralPlayerWindow(QWidget):
                     self._sync_all_views()
                 self._save_session()
         elif action == "save_m3u":
+            if sys.platform == "android":
+                from tempfile import TemporaryDirectory
+                from .android_media import export_document
+
+                url, _ = QFileDialog.getSaveFileUrl(
+                    self, "Save Playlist as M3U8", QUrl(),
+                    "UTF-8 Playlist (*.m3u8 *.m3u)",
+                )
+                if not url.isEmpty():
+                    try:
+                        with TemporaryDirectory(dir=self.cache_dir) as directory:
+                            out = Path(directory) / "playlist.m3u8"
+                            write_m3u8(out, self.playlist)
+                            export_document(url, out.read_bytes())
+                    except OSError as error:
+                        QMessageBox.warning(self, "Save Playlist as M3U8", str(error))
+                return
             default_path = str(Path.home() / f"{self.playlist.name}.m3u8")
             fp, _ = QFileDialog.getSaveFileName(
                 self, "Save Playlist as M3U8", default_path, "UTF-8 Playlist (*.m3u8 *.m3u)",
@@ -1009,8 +1086,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.snapshot:
-        import os
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    elif sys.platform == "android":
+        os.environ.setdefault("QT_SCALE_FACTOR", "0.82")
+        os.environ.setdefault("QT_MEDIA_BACKEND", "ffmpeg")
 
     app = QApplication(sys.argv[:1])
     app.setApplicationName(APP_NAME)

@@ -493,15 +493,18 @@ class PlaybackEngine(QObject):
                 if fmt.channelCount() == 2
                 else QAudioFormat.ChannelConfig.ChannelConfigMono
             )
-        if self.dsp_sink is not None and self.dsp_sink.format() != fmt:
+        dev = self.audio.device()
+        output_format = QAudioFormat(fmt)
+        if sys.platform == "android" and not dev.isFormatSupported(output_format):
+            output_format.setSampleFormat(QAudioFormat.SampleFormat.Int16)
+        if self.dsp_sink is not None and self.dsp_sink.format() != output_format:
             self._flush_dsp()
         if self.dsp_sink is None:
-            dev = self.audio.device()
-            if not dev.isFormatSupported(fmt):
+            if not dev.isFormatSupported(output_format):
                 self.player.setAudioOutput(self.audio)
                 return
-            self.dsp_sink = QAudioSink(dev, fmt, self)
-            self.dsp_sink.setBufferSize(fmt.bytesForDuration(200000))
+            self.dsp_sink = QAudioSink(dev, output_format, self)
+            self.dsp_sink.setBufferSize(output_format.bytesForDuration(200000))
             self.dsp_device = self.dsp_sink.start()
             self._sync_sink_volume()
         if self.dsp_device is None:
@@ -509,8 +512,10 @@ class PlaybackEngine(QObject):
             return
 
         out = self.processor.process(samples, fmt.sampleRate(), self.eq_gains, self.preamp_db)
+        if output_format.sampleFormat() == QAudioFormat.SampleFormat.Int16:
+            out = (np.clip(out, -1.0, 1.0) * 32767).astype("<i2")
         self.pending.extend(out.tobytes())
-        if len(self.pending) > fmt.bytesForDuration(500000):
+        if len(self.pending) > output_format.bytesForDuration(500000):
             self.pending.clear()
         self._drain_dsp()
 
