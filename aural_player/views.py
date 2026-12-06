@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+import sys
+
 import math
 from pathlib import Path
 
@@ -23,6 +25,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QAbstractButton,
+    QBoxLayout,
     QDialog,
     QFileDialog,
     QFrame,
@@ -32,6 +35,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollArea,
+    QScroller,
     QSizePolicy,
     QVBoxLayout,
     QWidget,
@@ -380,6 +384,11 @@ class NowPlayingView(QWidget):
         self.timeline.trackSeekRequested.connect(self.trackSeekRequested)
         self.timeline.filesDroppedAt.connect(self.filesDroppedAt)
         lay.addWidget(self.timeline, 1)
+
+    def set_portrait(self, portrait: bool) -> None:
+        direction = QBoxLayout.Direction.TopToBottom if portrait else QBoxLayout.Direction.LeftToRight
+        self._top_lay.setDirection(direction)
+        self._top_lay.setAlignment(self.vol_card, Qt.AlignmentFlag.AlignHCenter if portrait else Qt.AlignmentFlag.AlignTop)
 
     def set_ui_scale(self, scale: float) -> None:
         s = max(0.45, min(2.4, float(scale)))
@@ -914,7 +923,11 @@ class PlaylistsView(QWidget):
 
         # Left column: Playlist Cover
         self.cover_w = _PlaylistCoverWidget(playlist_getter, art_cache)
-        self._card_lay.addWidget(self.cover_w, 0, Qt.AlignmentFlag.AlignVCenter)
+        self._portrait = False
+        heading = QHBoxLayout()
+        heading.setSpacing(12)
+        self._card_lay.addLayout(heading)
+        heading.addWidget(self.cover_w, 0, Qt.AlignmentFlag.AlignVCenter)
 
         # Middle column: Title + Underline + Play playlist / Add files / Edit playlist
         self._mid_lay = QVBoxLayout()
@@ -943,7 +956,7 @@ class PlaylistsView(QWidget):
         self.btn_edit.clicked.connect(self._open_edit_menu)
         self._mid_lay.addWidget(self.btn_edit)
         self._mid_lay.addStretch(1)
-        self._card_lay.addLayout(self._mid_lay)
+        heading.addLayout(self._mid_lay, 1)
 
         # Right column: Scrollable Tracklist with Drag & Drop
         self.scroll = QScrollArea()
@@ -982,11 +995,24 @@ class PlaylistsView(QWidget):
         self.timeline.filesDroppedAt.connect(self.filesDroppedAt)
         self._lay.addWidget(self.timeline, 1)
 
+    def set_portrait(self, portrait: bool) -> None:
+        direction = QBoxLayout.Direction.TopToBottom if portrait else QBoxLayout.Direction.LeftToRight
+        self._top_lay.setDirection(direction)
+        self._top_lay.setAlignment(self.vol_card, Qt.AlignmentFlag.AlignHCenter if portrait else Qt.AlignmentFlag.AlignTop)
+        self._card_lay.setDirection(direction)
+        self._portrait = portrait
+
     def set_ui_scale(self, scale: float) -> None:
         s = max(0.45, min(2.4, float(scale)))
         self._lay.setSpacing(max(6, round(16 * s)))
         self._top_lay.setSpacing(max(6, round(15 * s)))
-        self.card.setFixedHeight(max(170, round(374 * s)))
+        if self._portrait:
+            self.card.setMinimumHeight(260)
+            self.card.setMaximumHeight(16777215)
+            self.scroll.setMinimumHeight(110)
+        else:
+            self.scroll.setMinimumHeight(0)
+            self.card.setFixedHeight(max(170, round(374 * s)))
         self._card_lay.setContentsMargins(
             max(10, round(24 * s)), max(8, round(19 * s)), max(10, round(20 * s)), max(8, round(19 * s))
         )
@@ -1390,6 +1416,8 @@ class SoundView(QWidget):
     ) -> None:
         super().__init__(parent)
         self.engine = engine
+        self._portrait = False
+        self._control_rows: list[QScrollArea] = []
         self.custom_colour_hex = "#fff45a8f"
         self.recent_colours: list[str] = []
 
@@ -1447,7 +1475,7 @@ class SoundView(QWidget):
         )
         self.plus_btn.clicked.connect(self._open_colour_studio)
         self._strip_lay.addWidget(self.plus_btn)
-        self._lay.addLayout(self._strip_lay)
+        self._add_controls_row(self._lay, self._strip_lay)
 
         # Row 3: 24-Band EQ Card
         self.eq_card = QFrame()
@@ -1475,7 +1503,7 @@ class SoundView(QWidget):
             pb.setEnabled(engine.supports_live_eq)
             self.preset_btns[pname] = pb
             eq_head.addWidget(pb)
-        self._eq_lay.addLayout(eq_head)
+        self._add_controls_row(self._eq_lay, eq_head)
 
         self.eq_canvas = _SplineEqCanvas(engine)
         self.eq_canvas.setEnabled(engine.supports_live_eq)
@@ -1490,6 +1518,32 @@ class SoundView(QWidget):
         self._lay.addWidget(self.timeline, 1)
 
         engine.eqChanged.connect(self._sync_preset_pills)
+
+    def _add_controls_row(self, parent: QVBoxLayout, row: QHBoxLayout) -> None:
+        if sys.platform != "android":
+            parent.addLayout(row)
+            return
+        contents = QWidget()
+        contents.setLayout(row)
+        scroll = QScrollArea()
+        scroll.setWidget(contents)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; }")
+        scroll.viewport().setStyleSheet("background: transparent;")
+        scroll.setFixedHeight(28)
+        self._control_rows.append(scroll)
+        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        QScroller.grabGesture(scroll.viewport(), QScroller.ScrollerGestureType.TouchGesture)
+        parent.addWidget(scroll)
+
+    def set_portrait(self, portrait: bool) -> None:
+        self._portrait = portrait
+        for row in self._control_rows:
+            row.setFixedHeight(40 if portrait else 28)
+        direction = QBoxLayout.Direction.TopToBottom if portrait else QBoxLayout.Direction.LeftToRight
+        self._top_lay.setDirection(direction)
+        self._top_lay.setAlignment(self.vol_card, Qt.AlignmentFlag.AlignHCenter if portrait else Qt.AlignmentFlag.AlignTop)
 
     def set_ui_scale(self, scale: float) -> None:
         s = max(0.45, min(2.4, float(scale)))
@@ -1508,7 +1562,7 @@ class SoundView(QWidget):
         plus_sz = max(16, round(25 * s))
         self.plus_btn.setFixedSize(plus_sz, plus_sz)
         self.plus_btn.setFont(ui_font(max(10, round(15 * s)), QFont.Weight.Medium))
-        self.eq_card.setFixedHeight(max(116, round(232 * s)))
+        self.eq_card.setFixedHeight(max(155 if self._portrait else 116, round(232 * s)))
         self._eq_lay.setContentsMargins(
             max(8, round(20 * s)), max(6, round(14 * s)), max(8, round(20 * s)), max(5, round(12 * s))
         )

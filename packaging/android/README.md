@@ -1,7 +1,7 @@
 # Aural Player for Android
 
 The ARM64 build reuses the Qt player interface, artwork, playback engine and
-24-band equalizer source. It uses landscape to fit the desktop layout on a phone.
+24-band equalizer source. The layout adapts to portrait and landscape on the phone.
 
 Build on Linux x86-64 with JDK 17, Android SDK Platform 35, Android build tools,
 NDK r28c, the PySide6 6.12.1 Android deploy tool and its dependencies,

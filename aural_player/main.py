@@ -160,6 +160,7 @@ class AuralPlayerWindow(QWidget):
         if sys.platform != "android":
             self.setMinimumSize(640, 420)
         self._ui_scale = 0.0
+        self._portrait = False
 
         # Core Models & Services
         self.art_cache = ArtworkCache(self.cache_dir / "thumbs")
@@ -226,6 +227,7 @@ class AuralPlayerWindow(QWidget):
         self._header_lay.addWidget(self._brand_lbl)
         self._header_lay.addStretch(1)
 
+        self._nav_widgets = []
         self.nav_btns: dict[str, _HeaderNavBtn] = {}
         nav_items = [("now", "Now Playing"), ("playlists", "Playlists"), ("sound", "Sound")]
         for idx, (key, title_txt) in enumerate(nav_items):
@@ -233,11 +235,13 @@ class AuralPlayerWindow(QWidget):
             btn.clicked.connect(lambda _=False, k=key: self.switch_tab(k))
             self.nav_btns[key] = btn
             self._header_lay.addWidget(btn)
+            self._nav_widgets.append(btn)
             if idx < len(nav_items) - 1:
                 div = QFrame()
                 div.setFixedSize(1, 16)
                 div.setStyleSheet("background:#55354c;")
                 self._header_lay.addWidget(div)
+                self._nav_widgets.append(div)
 
         self._header_lay.addStretch(1)
         # Balance right side width so center tabs sit optically centered
@@ -269,6 +273,13 @@ class AuralPlayerWindow(QWidget):
 
         self.header.installEventFilter(self)
         n_lay.addWidget(self.header)
+        self._portrait_nav = QWidget()
+        self._portrait_nav_lay = QHBoxLayout(self._portrait_nav)
+        self._portrait_nav_lay.setContentsMargins(8, 0, 8, 0)
+        self._portrait_nav_lay.addStretch()
+        self._portrait_nav_lay.addStretch()
+        self._portrait_nav.hide()
+        n_lay.addWidget(self._portrait_nav)
 
         # ---- Main Content Area (Views Stack + Persistent Bottom Transport Bar) ----
         content_wrap = QWidget()
@@ -883,8 +894,24 @@ class AuralPlayerWindow(QWidget):
     def _apply_ui_scale(self) -> None:
         if self._in_fullscreen:
             return
-        scale = max(0.45, min(2.4, min(self.width() / 1672.0, self.height() / 941.0)))
-        if abs(scale - self._ui_scale) < 0.008:
+        portrait = sys.platform == "android" and self.height() > self.width()
+        changed = portrait != self._portrait
+        if changed:
+            self._portrait = portrait
+            for offset, widget in enumerate(self._nav_widgets):
+                if portrait:
+                    self._header_lay.removeWidget(widget)
+                    self._portrait_nav_lay.insertWidget(1 + offset, widget)
+                else:
+                    self._portrait_nav_lay.removeWidget(widget)
+                    self._header_lay.insertWidget(3 + offset, widget)
+                widget.show()
+            self._portrait_nav.setVisible(portrait)
+            for view in self.views.values():
+                view.set_portrait(portrait)
+        width_reference = 960.0 if portrait else 1672.0
+        scale = max(0.45, min(2.4, min(self.width() / width_reference, self.height() / 941.0)))
+        if not changed and abs(scale - self._ui_scale) < 0.008:
             return
         self._ui_scale = scale
         self.header.setFixedHeight(max(34, round(56 * scale)))
