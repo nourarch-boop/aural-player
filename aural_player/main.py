@@ -4,10 +4,12 @@ and Deterministic --snapshot Mode."""
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 import json
 import os
 import sys
 from pathlib import Path
+from threading import Event
 
 from PySide6.QtCore import QEvent, QPoint, QRectF, QStandardPaths, Qt, QTimer, QUrl
 from PySide6.QtGui import (
@@ -35,6 +37,7 @@ from PySide6.QtWidgets import (
     QLayout,
     QMenu,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
@@ -161,6 +164,7 @@ class AuralPlayerWindow(QWidget):
             self.setMinimumSize(640, 420)
         self._ui_scale = 0.0
         self._portrait = False
+        self._folder_import_cancel: Event | None = None
 
         # Core Models & Services
         self.art_cache = ArtworkCache(self.cache_dir / "thumbs")
@@ -521,7 +525,9 @@ class AuralPlayerWindow(QWidget):
     ) -> int:
         """Insert or append dropped local audio/video files, folders, or M3U8 playlists
         directly into the current playlist without interrupting active playback."""
-        new_tracks = expand_dropped_paths(raw_paths)
+        return self._insert_tracks(expand_dropped_paths(raw_paths), index, play_first)
+
+    def _insert_tracks(self, new_tracks: list[Track], index: int | None = None, play_first: bool = False) -> int:
         if not new_tracks:
             return 0
 
@@ -676,17 +682,64 @@ class AuralPlayerWindow(QWidget):
                 QMessageBox.warning(self, title, str(error))
         return files
 
-    def _pick_android_media_folder(self) -> Path | None:
+    def _import_android_media_folder(self, collect, completed) -> None:
         from .android_media import import_folder
 
+        if self._folder_import_cancel is not None:
+            return
         url = QFileDialog.getExistingDirectoryUrl(self, "Choose a media folder", QUrl())
         if url.isEmpty():
-            return None
-        try:
-            return import_folder(url, self.data_dir / "imported_media", MEDIA_EXTS | PLAYLIST_EXTS)
-        except OSError as error:
-            QMessageBox.warning(self, "Add media folder", str(error))
-            return None
+            return
+
+        cancel = Event()
+        self._folder_import_cancel = cancel
+        library = self.data_dir / "imported_media"
+        dialog = QProgressDialog("Importing music folder…", "Cancel", 0, 0, self)
+        dialog.setWindowTitle("Aural Player")
+        dialog.setWindowModality(Qt.WindowModality.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.canceled.connect(cancel.set)
+        dialog.show()
+        worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="aural-folder")
+
+        def read_folder():
+            folder = import_folder(url, library, MEDIA_EXTS | PLAYLIST_EXTS, cancel)
+            if cancel.is_set():
+                raise CancelledError()
+            return collect(folder)
+
+        future = worker.submit(read_folder)
+        worker.shutdown(wait=False)
+        timer = QTimer(dialog)
+
+        def check_finished() -> None:
+            if not future.done():
+                return
+            timer.stop()
+            self._folder_import_cancel = None
+            dialog.hide()
+            dialog.deleteLater()
+            if cancel.is_set():
+                return
+            try:
+                tracks = future.result()
+            except CancelledError:
+                return
+            except Exception as error:
+                QMessageBox.warning(self, "Add media folder", str(error))
+                return
+            completed(tracks)
+
+        timer.timeout.connect(check_finished)
+        timer.start(100)
+
+    def _add_picked_tracks(self, tracks: list[Track]) -> None:
+        first_added = len(self.playlist.tracks)
+        if self._insert_tracks(tracks):
+            self.switch_tab("playlists")
+            self.playlists_view.reveal_track(first_added)
+        else:
+            QMessageBox.information(self, "Add files", "No supported local media was found in the selected files.")
 
     def open_add_files_dialog(self) -> None:
         exts = " ".join(f"*{e}" for e in sorted(MEDIA_EXTS | PLAYLIST_EXTS))
@@ -699,8 +752,8 @@ class AuralPlayerWindow(QWidget):
             choice.addButton(QMessageBox.StandardButton.Cancel)
             choice.exec()
             if choice.clickedButton() is folder_button:
-                folder = self._pick_android_media_folder()
-                files = [str(folder)] if folder else []
+                self._import_android_media_folder(lambda folder: expand_dropped_paths([folder]), self._add_picked_tracks)
+                return
             elif choice.clickedButton() is files_button:
                 files = self._pick_files("Add Music, Video, or Playlist Files",
                                          f"Media & Playlists ({exts});;All Files (*)", multiple=True)
@@ -710,14 +763,7 @@ class AuralPlayerWindow(QWidget):
             files = self._pick_files("Add Music, Video, or Playlist Files",
                                      f"Media & Playlists ({exts});;All Files (*)", multiple=True)
         if files:
-            first_added = len(self.playlist.tracks)
-            added = self.insert_dropped_files(files)
-            if added:
-                self.switch_tab("playlists")
-                self.playlists_view.reveal_track(first_added)
-                self._save_session()
-            else:
-                QMessageBox.information(self, "Add files", "No supported local media was found in the selected files.")
+            self._add_picked_tracks(expand_dropped_paths(files))
 
     def _handle_playlist_action(self, action: str) -> None:
         if action == "rename":
@@ -757,24 +803,19 @@ class AuralPlayerWindow(QWidget):
                     )
                     if answer != QMessageBox.StandardButton.Yes:
                         return
-                    folder = self._pick_android_media_folder()
-                    if not folder:
-                        return
-                    candidates = list(folder.rglob(p.name))
-                    tracks = parse_m3u(candidates[0]) if len(candidates) == 1 else []
-                    if not tracks:
-                        QMessageBox.information(self, "Open playlist", "No referenced tracks could be opened.")
-                        return
-                for track in tracks:
-                    self._apply_song_details(track)
-                self.engine.stop()
-                self.playlist = Playlist(name=p.stem, tracks=tracks, current_index=0)
-                self.prober.probe_tracks(tracks)
-                if tracks:
-                    self.play_track_at(0, auto_play=True)
-                else:
-                    self._sync_all_views()
-                self._save_session()
+                    def collect(folder: Path) -> list[Track]:
+                        candidates = list(folder.rglob(p.name))
+                        return parse_m3u(candidates[0]) if len(candidates) == 1 else []
+
+                    def open_tracks(imported: list[Track]) -> None:
+                        if imported:
+                            self._replace_playlist(p.stem, imported)
+                        else:
+                            QMessageBox.information(self, "Open playlist", "No referenced tracks could be opened.")
+
+                    self._import_android_media_folder(collect, open_tracks)
+                    return
+                self._replace_playlist(p.stem, tracks)
         elif action == "save_m3u":
             if sys.platform == "android":
                 from tempfile import TemporaryDirectory
@@ -803,6 +844,18 @@ class AuralPlayerWindow(QWidget):
                 if out.suffix.lower() not in PLAYLIST_EXTS:
                     out = out.with_suffix(".m3u8")
                 write_m3u8(out, self.playlist)
+
+    def _replace_playlist(self, name: str, tracks: list[Track]) -> None:
+        for track in tracks:
+            self._apply_song_details(track)
+        self.engine.stop()
+        self.playlist = Playlist(name=name, tracks=tracks, current_index=0)
+        self.prober.probe_tracks(tracks)
+        if tracks:
+            self.play_track_at(0, auto_play=True)
+        else:
+            self._sync_all_views()
+        self._save_session()
 
     def _on_position_changed(self, el: float, du: float) -> None:
         track = self.playlist.current_track()
@@ -1020,6 +1073,8 @@ class AuralPlayerWindow(QWidget):
             pass
 
     def closeEvent(self, e) -> None:
+        if self._folder_import_cancel is not None:
+            self._folder_import_cancel.set()
         self._save_session()
         if self.mini_win is not None:
             self.mini_win.close()

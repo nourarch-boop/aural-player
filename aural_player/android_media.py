@@ -1,9 +1,11 @@
 """Android document picker and packaged media tools."""
 from __future__ import annotations
 
+from concurrent.futures import CancelledError
 import hashlib
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Event
 
 from PySide6.QtCore import QDir, QFile, QFileInfo, QIODevice, QUrl
 
@@ -21,7 +23,7 @@ def import_document(url: QUrl, library: Path) -> Path:
     return _copy_document(address, library / key / name)
 
 
-def import_folder(url: QUrl, library: Path, extensions: set[str]) -> Path:
+def import_folder(url: QUrl, library: Path, extensions: set[str], cancel: Event) -> Path:
     """Mirror a SAF tree, preserving relative paths used by playlists."""
     if url.isLocalFile():
         return Path(url.toLocalFile())
@@ -31,20 +33,24 @@ def import_folder(url: QUrl, library: Path, extensions: set[str]) -> Path:
 
     def visit(directory: str, target: Path) -> None:
         flags = QDir.Filter.Files | QDir.Filter.Dirs | QDir.Filter.NoDotAndDotDot
+        if cancel.is_set():
+            raise CancelledError()
         for item in QDir(directory).entryInfoList(flags):
+            if cancel.is_set():
+                raise CancelledError()
             name = item.fileName()
             if name in {"", ".", ".."} or Path(name).name != name:
                 continue
             if item.isDir():
                 visit(item.absoluteFilePath(), target / name)
             elif Path(name).suffix.lower() in extensions:
-                _copy_document(item.absoluteFilePath(), target / name)
+                _copy_document(item.absoluteFilePath(), target / name, cancel)
 
     visit(address, destination)
     return destination
 
 
-def _copy_document(address: str, destination: Path) -> Path:
+def _copy_document(address: str, destination: Path, cancel: Event | None = None) -> Path:
     source = QFile(address)
     if not source.open(QIODevice.OpenModeFlag.ReadOnly):
         raise OSError(source.errorString())
@@ -53,6 +59,8 @@ def _copy_document(address: str, destination: Path) -> Path:
         with NamedTemporaryFile(dir=destination.parent, delete=False) as temporary:
             try:
                 while data := bytes(source.read(1024 * 1024)):
+                    if cancel is not None and cancel.is_set():
+                        raise CancelledError()
                     temporary.write(data)
                 if source.error() != QFile.FileError.NoError:
                     raise OSError(source.errorString())
