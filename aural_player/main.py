@@ -32,9 +32,11 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLayout,
     QMenu,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -180,6 +182,8 @@ class AuralPlayerWindow(QWidget):
 
         # ---- Outer Rounded Shell ----
         outer = QVBoxLayout(self)
+        if sys.platform == "android":
+            outer.setSizeConstraint(QLayout.SizeConstraint.SetNoConstraint)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
@@ -191,6 +195,8 @@ class AuralPlayerWindow(QWidget):
         outer.addWidget(self.shell)
 
         self.shell_stack = QStackedWidget(self.shell)
+        if sys.platform == "android":
+            self.shell_stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Ignored)
         shell_lay = QVBoxLayout(self.shell)
         shell_lay.setContentsMargins(0, 0, 0, 0)
         shell_lay.setSpacing(0)
@@ -271,6 +277,8 @@ class AuralPlayerWindow(QWidget):
         self._content_lay.setSpacing(15)
 
         self.views_stack = QStackedWidget()
+        if sys.platform == "android":
+            self.views_stack.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         playlist_getter = lambda: self.playlist
 
         self.now_view = NowPlayingView(playlist_getter, self.engine, self.art_cache)
@@ -434,7 +442,7 @@ class AuralPlayerWindow(QWidget):
         )
         self.shell_stack.setCurrentWidget(self.normal_root)
         self.setCursor(Qt.CursorShape.ArrowCursor)
-        if self._was_maximized_before_fs:
+        if self._was_maximized_before_fs or sys.platform == "android":
             self.showMaximized()
         else:
             self.showNormal()
@@ -903,6 +911,8 @@ class AuralPlayerWindow(QWidget):
         self.transport.set_ui_scale(scale)
 
     def _update_window_mask(self) -> None:
+        if sys.platform == "android":
+            return
         if self._in_fullscreen or self.isFullScreen() or self.isMaximized():
             self.clearMask()
             return
@@ -1113,7 +1123,10 @@ def main(argv: list[str] | None = None) -> int:
         cli_files=args.files,
         online_arabic=args.online_arabic,
     )
-    win.show()
+    if sys.platform == "android":
+        win.showMaximized()
+    else:
+        win.show()
     return app.exec()
 
 
