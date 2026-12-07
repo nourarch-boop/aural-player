@@ -3,6 +3,7 @@ import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -188,10 +189,27 @@ class PlayerTests(unittest.TestCase):
                     QTimer.singleShot(1500, dialog.reject)
                     QTest.keyClick(editor, Qt.Key.Key_Return)
 
-                QTimer.singleShot(100, choose_files)
-                QTest.mouseClick(window.playlists_view.btn_add, Qt.MouseButton.LeftButton)
+                if sys.platform == "linux":
+                    documents = Path(tmp) / "Documents"
+                    videos = documents / "MYVIDEOS"
+                    album = videos / "Album"
+                    album.mkdir(parents=True)
+                    selected = []
+                    for index, original_path in enumerate(files):
+                        source = Path(original_path)
+                        copy = album / f"{index}{source.suffix}"
+                        copy.write_bytes(source.read_bytes())
+                        selected.append(str(copy))
+                    with patch("aural_player.main.QStandardPaths.writableLocation", return_value=str(documents)):
+                        with patch.object(QFileDialog, "getOpenFileNames", return_value=(selected, "")) as chooser:
+                            QTest.mouseClick(window.playlists_view.btn_add, Qt.MouseButton.LeftButton)
+                            self.assertEqual(Path(chooser.call_args.args[2]), videos)
+                    files = selected
+                else:
+                    QTimer.singleShot(100, choose_files)
+                    QTest.mouseClick(window.playlists_view.btn_add, Qt.MouseButton.LeftButton)
+                    self.assertEqual(chooser_used, [True])
                 self.app.processEvents()
-                self.assertEqual(chooser_used, [True])
                 self.assertEqual([track.path for track in playlist.tracks[first_row:]], files)
                 self.assertIs(playlist.current_track(), original)
                 scroll = window.playlists_view.scroll

@@ -712,6 +712,7 @@ class _TrackListCanvas(QWidget):
             row_rc = QRectF(4.0, y, w - 10.0, self.ROW_H - 4.0)
             is_active = idx == pl.current_index
             is_hover = idx == self._hover_row
+            is_timeline_hover = idx == self.property("timelineHoveredRow")
 
             if is_active:
                 rg = QLinearGradient(row_rc.topLeft(), row_rc.topRight())
@@ -730,9 +731,9 @@ class _TrackListCanvas(QWidget):
                 p.setBrush(QColor(ROW_ACTIVE_BAR))
                 p.drawRoundedRect(bar_rc, 2.4, 2.4)
             else:
-                if is_hover:
-                    p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(QColor(255, 255, 255, 14))
+                if is_hover or is_timeline_hover:
+                    p.setPen(QPen(QColor(239, 137, 181, 145), 1.2) if is_timeline_hover else Qt.PenStyle.NoPen)
+                    p.setBrush(QColor(239, 137, 181, 42) if is_timeline_hover else QColor(255, 255, 255, 14))
                     p.drawRoundedRect(row_rc, 10, 10)
                 if idx < len(pl.tracks) - 1 and (idx + 1) != pl.current_index:
                     p.setPen(QPen(QColor(255, 255, 255, 16), 1.0))
@@ -992,8 +993,16 @@ class PlaylistsView(QWidget):
         self.timeline.setMinimumHeight(230)
         self.timeline.setMaximumHeight(340)
         self.timeline.trackSeekRequested.connect(self.trackSeekRequested)
+        self.timeline.trackHovered.connect(self._reveal_timeline_track)
         self.timeline.filesDroppedAt.connect(self.filesDroppedAt)
         self._lay.addWidget(self.timeline, 1)
+
+    def _reveal_timeline_track(self, index: int) -> None:
+        self.track_list.setProperty("timelineHoveredRow", index)
+        self.track_list.update()
+        if 0 <= index < len(self._get_playlist().tracks):
+            height = self.track_list.ROW_H
+            self.scroll.ensureVisible(0, round((index + 0.5) * height), 0, round(height / 2))
 
     def set_portrait(self, portrait: bool) -> None:
         direction = QBoxLayout.Direction.TopToBottom if portrait else QBoxLayout.Direction.LeftToRight

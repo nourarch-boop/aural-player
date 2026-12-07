@@ -12,7 +12,7 @@ import math
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation, Signal
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRect, QRectF, Qt, QTimer, QVariantAnimation, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -266,7 +266,7 @@ class PlaybackVolumeCard(QFrame):
         pct_row = QHBoxLayout()
         pct_row.setSpacing(2)
         self.num_lbl = QLabel("57")
-        self.num_lbl.setFont(tabular_font(52, QFont.Weight.Light))
+        self.num_lbl.setFont(_volume_number_font())
         self.num_lbl.setStyleSheet(f"color:{TEXT_PRIMARY};background:transparent;")
         self.unit_lbl = QLabel("%")
         self.unit_lbl.setFont(ui_font(30, QFont.Weight.Light))
@@ -293,7 +293,7 @@ class PlaybackVolumeCard(QFrame):
         self.title_lbl.setFont(ui_font(max(9, round(15 * s)), QFont.Weight.Medium))
         knob_sz = max(64, round(self._base_knob_sz * s))
         self.knob.setFixedSize(knob_sz, knob_sz)
-        self.num_lbl.setFont(tabular_font(max(22, round(52 * s)), QFont.Weight.Light))
+        self.num_lbl.setFont(_volume_number_font(s))
         self.unit_lbl.setFont(ui_font(max(13, round(30 * s)), QFont.Weight.Light))
         self.unit_lbl.setStyleSheet(
             f"color:{TEXT_SECONDARY};background:transparent;padding-top:{max(3, round(10 * s))}px;"
@@ -1162,8 +1162,20 @@ def _has_droppable_urls(mime) -> bool:
     return False
 
 
+def _volume_number_font(scale: float = 1.0) -> QFont:
+    return tabular_font(max(22, round(52 * scale)), QFont.Weight.Light)
+
+
+def _format_elapsed(seconds: float) -> str:
+    total_centiseconds = round(max(0.0, seconds) * 1000) // 10
+    minutes, remaining = divmod(total_centiseconds, 6000)
+    whole_seconds, centiseconds = divmod(remaining, 100)
+    return f"{minutes:02d}.{whole_seconds:02d}.{centiseconds:02d}"
+
+
 class _FilmstripCanvas(QWidget):
     trackSeekRequested = Signal(int, float)    # track_index, target_seconds
+    trackHovered = Signal(int)
     filesDroppedAt = Signal(list, int)         # list[str], insert_index
 
     def __init__(
@@ -1182,20 +1194,88 @@ class _FilmstripCanvas(QWidget):
         self._scrubbing = False
         self._scrub_expanded_index = -1
         self._drop_insert_idx: int | None = None
+        self._hovered_track = -1
+        self._clock_font = _volume_number_font()
+        self.setMouseTracking(show_labels)
+        self._display_focus = -1.0
+        self._focus_target = -1
+        self._focus_animation = QVariantAnimation(self)
+        self._focus_animation.setDuration(420)
+        self._focus_animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._focus_animation.valueChanged.connect(self._show_focus_frame)
+        self._artwork_motion = QVariantAnimation(self)
+        self._artwork_motion.setDuration(20_000)
+        self._artwork_motion.setStartValue(0.0)
+        self._artwork_motion.setEndValue(1.0)
+        self._artwork_motion.setLoopCount(-1)
+        self._artwork_motion.valueChanged.connect(lambda _value: self.update())
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAcceptDrops(True)
 
     def set_playback_pos(self, elapsed: float, duration: float) -> None:
         self.elapsed = max(0.0, elapsed)
         self.duration = max(0.0, duration)
+        self._sync_focus()
         self.update()
+
+    def _show_focus_frame(self, value: float) -> None:
+        self._display_focus = float(value)
+        self.update()
+
+    def set_artwork_playing(self, playing: bool) -> None:
+        state = self._artwork_motion.state()
+        if playing and state == QVariantAnimation.State.Stopped:
+            self._artwork_motion.start()
+        elif playing and state == QVariantAnimation.State.Paused:
+            self._artwork_motion.resume()
+        elif not playing and state == QVariantAnimation.State.Running:
+            self._artwork_motion.pause()
+
+    def _sync_focus(self) -> None:
+        current = self._get_playlist().current_index
+        if not self.show_labels or current == self._focus_target:
+            return
+        previous = self._display_focus
+        self._focus_target = current
+        self._focus_animation.stop()
+        if previous < 0 or current < 0 or not self.isVisible():
+            self._display_focus = float(current)
+            return
+        self._focus_animation.setStartValue(previous)
+        self._focus_animation.setEndValue(float(current))
+        self._focus_animation.start()
 
     def _rects(self) -> list[QRectF]:
         pl = self._get_playlist()
         pad_v = 4.0 if self.show_labels else 2.0
+        area = QRectF(0.0, pad_v, self.width(), max(16.0, self.height() - pad_v * 2.0))
+        focus = self._scrub_expanded_index if self._scrubbing else self._display_focus
+        if focus < 0:
+            focus = pl.current_index
+        if self.show_labels and 0 <= focus < len(pl.tracks):
+            # Expand the active artwork to a panoramic panel.
+            # Neighboring prints show less of their face as they turn away.
+            ratios = (3.12, 0.33, 0.22, 0.20)
+            widths = []
+            for idx in range(len(pl.tracks)):
+                distance = min(abs(idx - focus), len(ratios) - 1)
+                lower = int(distance)
+                upper = min(lower + 1, len(ratios) - 1)
+                fraction = distance - lower
+                ratio = ratios[lower] * (1.0 - fraction) + ratios[upper] * fraction
+                widths.append(area.height() * ratio)
+            gap = min(3.0, area.width() / (len(widths) * 4))
+            total = sum(widths) + gap * (len(widths) - 1)
+            scale = min(1.0, area.width() / total)
+            x = area.center().x() - total * scale / 2.0
+            rects = []
+            for width in widths:
+                rects.append(QRectF(x, area.top(), width * scale, area.height()))
+                x += (width + gap) * scale
+            return rects
         return _compute_card_rects(
             pl,
-            QRectF(0.0, pad_v, self.width(), max(16.0, self.height() - pad_v * 2.0)),
+            area,
             gap=4.0 if self.show_labels else 3.0,
             expanded_index=(self._scrub_expanded_index if self._scrubbing else pl.current_index)
             if self.show_labels else -1,
@@ -1215,13 +1295,27 @@ class _FilmstripCanvas(QWidget):
 
     def mousePressEvent(self, e) -> None:
         if e.button() == Qt.MouseButton.LeftButton:
-            self._scrub_expanded_index = self._get_playlist().current_index
+            self._scrub_expanded_index = (
+                self._display_focus if self._display_focus >= 0 else self._get_playlist().current_index
+            )
             self._scrubbing = True
             self._scrub_at(e.position().x())
 
     def mouseMoveEvent(self, e) -> None:
         if self._scrubbing and (e.buttons() & Qt.MouseButton.LeftButton):
             self._scrub_at(e.position().x())
+        elif self.show_labels:
+            index = next((idx for idx, rect in enumerate(self._rects()) if rect.contains(e.position())), -1)
+            self._set_hovered_track(index)
+
+    def _set_hovered_track(self, index: int) -> None:
+        if index != self._hovered_track:
+            self._hovered_track = index
+            self.trackHovered.emit(index)
+
+    def leaveEvent(self, e) -> None:
+        self._set_hovered_track(-1)
+        super().leaveEvent(e)
 
     def mouseReleaseEvent(self, _e) -> None:
         self._scrubbing = False
@@ -1285,9 +1379,27 @@ class _FilmstripCanvas(QWidget):
 
         radius = 10.0 if self.show_labels else 7.0
         active_idx = pl.current_index
+        focus = self._scrub_expanded_index if self._scrubbing else self._display_focus
+        if focus < 0:
+            focus = active_idx
 
         for idx, (tr, rc) in enumerate(zip(pl.tracks, rects)):
             is_active = idx == active_idx
+            p.save()
+            distance = abs(focus - idx)
+            fold = min(1.0, distance)
+            if self.show_labels and focus >= 0 and fold > 0.001 and rc.width() >= 8.0:
+                outer = rc.height() * min(0.09, 0.009 + 0.018 * max(0.0, distance - 1)) * fold
+                inner = outer + rc.height() * max(0.033, 0.065 - 0.032 * max(0.0, distance - 1)) * fold
+                left, right = (outer, inner) if idx < focus else (inner, outer)
+                source = QPolygonF([rc.topLeft(), rc.topRight(), rc.bottomRight(), rc.bottomLeft()])
+                face = QPolygonF([
+                    rc.topLeft() + QPointF(fold, left),
+                    rc.topRight() + QPointF(-fold, right),
+                    rc.bottomRight() + QPointF(-fold, -right * 0.25),
+                    rc.bottomLeft() + QPointF(fold, -left * 0.25),
+                ])
+                p.setWorldTransform(QTransform.quadToQuad(source, face), True)
             clip = QPainterPath()
             clip.addRoundedRect(rc, radius, radius)
             p.save()
@@ -1295,17 +1407,22 @@ class _FilmstripCanvas(QWidget):
 
             pix = self.art_cache.track_pixmap(tr, square=False)
             if not pix.isNull():
-                scaled = pix.scaled(
-                    rc.size().toSize(),
-                    Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                    Qt.TransformationMode.SmoothTransformation,
-                )
-                sx = rc.left() + (rc.width() - scaled.width()) / 2.0
-                sy = rc.top() + (rc.height() - scaled.height()) / 2.0
-                p.drawPixmap(QPointF(sx, sy), scaled)
+                scale = max(rc.width() / pix.width(), rc.height() / pix.height())
+                vertical_offset = 0.0
+                if is_active and self.show_labels:
+                    phase = float(self._artwork_motion.currentValue() or 0.0)
+                    # Leave room to pan without cropping or changing the artwork scale.
+                    scale = min(rc.width() / pix.width(), rc.height() * 0.88 / pix.height())
+                    vertical_offset = rc.height() * 0.06 * math.cos(math.tau * phase)
+                width = pix.width() * scale
+                height = pix.height() * scale
+                target = QRectF(rc.center().x() - width / 2, rc.center().y() - height / 2 + vertical_offset,
+                                width, height)
+                p.drawPixmap(target, pix, QRectF(pix.rect()))
 
-            if not is_active:
-                p.fillRect(rc, QColor(22, 11, 22, 58))
+            shade = round(58 * fold) if self.show_labels else (0 if is_active else 58)
+            if shade:
+                p.fillRect(rc, QColor(22, 11, 22, shade))
 
             if self.show_labels:
                 vig = QLinearGradient(rc.left(), rc.top() + rc.height() * 0.35, rc.left(), rc.bottom())
@@ -1313,9 +1430,9 @@ class _FilmstripCanvas(QWidget):
                 vig.setColorAt(1.0, QColor(18, 9, 18, 195))
                 p.fillRect(rc, vig)
 
-                pad_x = 14.0
+                pad_x = min(14.0, rc.width() * 0.14)
                 avail_w = max(20.0, rc.width() - pad_x * 2.0)
-                f_title = ui_font(19, QFont.Weight.Medium)
+                f_title = ui_font(min(19, max(10, round(rc.width() * 0.22))), QFont.Weight.Medium)
                 p.setFont(f_title)
                 p.setPen(QColor("#ffffff"))
                 elided = p.fontMetrics().elidedText(tr.display_title, Qt.TextElideMode.ElideRight, int(avail_w))
@@ -1325,13 +1442,14 @@ class _FilmstripCanvas(QWidget):
                     elided,
                 )
 
-                p.setFont(tabular_font(17, QFont.Weight.Normal))
-                p.setPen(QColor(TEXT_SECONDARY))
-                p.drawText(
-                    QRectF(rc.left() + pad_x, rc.bottom() - 25.0, avail_w, 18.0),
-                    Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
-                    format_duration(tr.duration),
-                )
+                if not is_active:
+                    p.setFont(tabular_font(min(17, max(8, round(rc.width() * 0.30))), QFont.Weight.Normal))
+                    p.setPen(QColor(TEXT_SECONDARY))
+                    p.drawText(
+                        QRectF(rc.left() + pad_x, rc.bottom() - 25.0, avail_w, 18.0),
+                        Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                        format_duration(tr.duration),
+                    )
 
             # Active card bottom glowing amber progress bar
             if is_active:
@@ -1357,6 +1475,11 @@ class _FilmstripCanvas(QWidget):
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.drawRoundedRect(rc, radius, radius)
 
+            if self.show_labels and rc.width() >= 15.0:
+                edge = rc.left() + 2.0 if idx <= active_idx else rc.right() - 2.0
+                p.setPen(QPen(QColor(255, 249, 230, 104 if is_active else 70), 2.0))
+                p.drawLine(QPointF(edge, rc.top() + radius), QPointF(edge, rc.bottom() - radius))
+
             # Crisp vertical white playhead line across active card (on Full Timeline & Mini Video!)
             if is_active and (self.show_labels or self.property("showMiniPlayhead")):
                 dur = tr.duration if tr.duration > 0.1 else max(1.0, self.duration)
@@ -1366,6 +1489,23 @@ class _FilmstripCanvas(QWidget):
                 p.drawLine(QPointF(px_x, rc.top() - 1.5), QPointF(px_x, rc.bottom() + 1.5))
                 p.setPen(QPen(QColor("#ffffff"), 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
                 p.drawLine(QPointF(px_x, rc.top() - 2.0), QPointF(px_x, rc.bottom() + 2.0))
+            if is_active and self.show_labels and rc.width() > 8.0:
+                clock = QPainterPath()
+                clock.addText(QPointF(), self._clock_font, _format_elapsed(self.elapsed))
+                bounds = clock.boundingRect()
+                scale = min(1.0, rc.width() * 0.88 / bounds.width(),
+                            rc.height() * 0.74 / bounds.height())
+                p.save()
+                p.setClipPath(clip)
+                p.translate(rc.center())
+                p.scale(scale, scale)
+                p.translate(-bounds.center())
+                p.setOpacity(0.25)
+                p.strokePath(clock, QPen(QColor(11, 7, 16, 220), 3.0, Qt.PenStyle.SolidLine,
+                                         Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                p.fillPath(clock, QColor("#ffffff"))
+                p.restore()
+            p.restore()
 
         # Drag-and-drop insertion indicator beam
         if self._drop_insert_idx is not None and rects:
@@ -1381,6 +1521,7 @@ class _FilmstripCanvas(QWidget):
 class PlaylistTimelineCard(QFrame):
     trackSeekRequested = Signal(int, float)
     filesDroppedAt = Signal(list, int)
+    trackHovered = Signal(int)
 
     def __init__(
         self,
@@ -1429,14 +1570,14 @@ class PlaylistTimelineCard(QFrame):
         self.strip = _FilmstripCanvas(playlist_getter, art_cache, show_labels=True)
         self.strip.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.strip.trackSeekRequested.connect(self.trackSeekRequested)
+        self.strip.trackHovered.connect(self.trackHovered)
         self.strip.filesDroppedAt.connect(self.filesDroppedAt)
         if resizable:
             self.strip.setMinimumHeight(100)
             self._lay.addWidget(self.strip, 1)
         else:
-            self.strip.setFixedHeight(131 if compact else 156)
-            self._lay.addWidget(self.strip)
-            self._lay.addStretch(1)
+            self.strip.setMinimumHeight(131 if compact else 156)
+            self._lay.addWidget(self.strip, 1)
 
     def set_ui_scale(self, scale: float) -> None:
         s = max(0.45, min(2.4, float(scale)))
@@ -1449,10 +1590,11 @@ class PlaylistTimelineCard(QFrame):
         self.title_lbl.setFont(ui_font(max(12, round((23 if self._compact else 26) * s)), QFont.Weight.DemiBold))
         self.underline.setFixedSize(max(34, round(68 * s)), max(2, round(4 * s)))
         self.total_time_lbl.setFont(tabular_font(max(11, round(20 * s)), QFont.Weight.Normal))
+        self.strip._clock_font = _volume_number_font(s)
         if self._resizable:
             self.strip.setMinimumHeight(max(56, round(100 * s)))
         else:
-            self.strip.setFixedHeight(max(64, round((131 if self._compact else 156) * s)))
+            self.strip.setMinimumHeight(max(64, round((131 if self._compact else 156) * s)))
         self.strip.update()
 
     def sync_time(self, track_elapsed: float, track_duration: float) -> None:

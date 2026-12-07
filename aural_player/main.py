@@ -325,6 +325,7 @@ class AuralPlayerWindow(QWidget):
         for vw in (self.now_view, self.playlists_view, self.sound_view, self.fullscreen_view):
             vw.trackSeekRequested.connect(self.seek_track_and_position)
             vw.filesDroppedAt.connect(self.insert_dropped_files)
+            self.engine.stateChanged.connect(vw.timeline.strip.set_artwork_playing)
 
         self.now_view.fullscreenRequested.connect(self.enter_fullscreen)
         self.playlists_view.playPlaylistRequested.connect(self.play_from_start)
@@ -739,10 +740,26 @@ class AuralPlayerWindow(QWidget):
             self.switch_tab("playlists")
             self.playlists_view.reveal_track(first_added)
         else:
-            QMessageBox.information(self, "Add files", "No supported local media was found in the selected files.")
+            QMessageBox.information(self, "Add files", "No supported local media was found in the selection.")
 
     def open_add_files_dialog(self) -> None:
         exts = " ".join(f"*{e}" for e in sorted(MEDIA_EXTS | PLAYLIST_EXTS))
+        if sys.platform == "linux":
+            documents_path = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+            documents = Path(documents_path) if documents_path else Path.home() / "Documents"
+            start = next(
+                (directory for name in ("MYVIDEOS", "My Videos")
+                 if (directory := documents / name).is_dir()),
+                documents,
+            )
+            files, _ = QFileDialog.getOpenFileNames(
+                self, "Add Music, Video, or Playlist Files", str(start),
+                f"Media & Playlists ({exts});;All Files (*)",
+                options=QFileDialog.Option.DontUseNativeDialog,
+            )
+            if files:
+                self._add_picked_tracks(expand_dropped_paths(files))
+            return
         if sys.platform == "android":
             choice = QMessageBox(self)
             choice.setWindowTitle("Add media")
